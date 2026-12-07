@@ -1712,6 +1712,78 @@ func TestPromptDoesNotProjectNonToolItemLifecycleAsToolCalls(t *testing.T) {
 	}
 }
 
+func TestPromptPreservesEventsBeforeTurnStartResponse(t *testing.T) {
+	const turnID = "early-turn"
+	const thought = "Reasoning before turn/start returns"
+	releaseTurnStart := make(chan struct{})
+	session := newFakeAppServerSession("codex_test/1.0.0", testThreadOne, turnID)
+	session.turnStartRelease = releaseTurnStart
+	queueNotification(session, methodReasoningTextDelta, map[string]any{
+		"threadId": testThreadOne, "turnId": turnID, "itemId": "early-reasoning", "contentIndex": 0, "delta": thought,
+	})
+	queueNotification(session, methodTurnStarted, map[string]any{
+		"threadId": testThreadOne, "turn": map[string]any{"id": turnID},
+	})
+	queueNotification(session, methodItemCompleted, map[string]any{
+		"threadId": testThreadOne, "turnId": turnID,
+		"item": map[string]any{"type": "reasoning", "id": "early-reasoning", "content": []string{thought}},
+	})
+	queueNotification(session, "thread/tokenUsage/updated", map[string]any{
+		"threadId": testThreadOne, "turnId": turnID,
+		"tokenUsage": map[string]any{"last": map[string]any{"inputTokens": 42}},
+	})
+	queueNotification(session, methodTurnCompleted, map[string]any{
+		"threadId": testThreadOne, "turnId": turnID, "turn": map[string]any{"id": turnID, "status": "completed"},
+	})
+
+	conn := &fakeACPAppConnection{}
+	logger := zerolog.Nop()
+	agent := newCodexACPProxyAgent(func(context.Context, string) (appServerSession, error) {
+		return session, nil
+	}, "agent", codexAppConfig{}, &logger)
+	t.Cleanup(agent.closeAllSessionBackends)
+	agent.setBridgeOptions(Options{ReasoningThoughts: "content"})
+	agent.setConnection(conn)
+	created, err := agent.NewSession(t.Context(), acp.NewSessionRequest{Cwd: testCWD})
+	if err != nil {
+		t.Fatalf("NewSession() error = %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var response acp.PromptResponse
+	var promptErr error
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		response, promptErr = agent.Prompt(ctx, acp.PromptRequest{
+			SessionId: created.SessionId,
+			Prompt:    []acp.ContentBlock{acp.TextBlock("hello")},
+		})
+	}()
+	waitForCondition(t, time.Second, func() bool {
+		agent.mu.Lock()
+		defer agent.mu.Unlock()
+		return len(agent.sessions[created.SessionId].done) == 1
+	}, "turn did not complete while the turn/start response was blocked")
+	close(releaseTurnStart)
+	select {
+	case <-finished:
+	case <-ctx.Done():
+		t.Fatal("Prompt() did not return after releasing turn/start")
+	}
+
+	if promptErr != nil || response.StopReason != acp.StopReasonEndTurn {
+		t.Fatalf("Prompt() = (%+v, %v), want completed turn", response, promptErr)
+	}
+	if got := countThoughtText(conn.sessionUpdates(created.SessionId), thought); got != 1 {
+		t.Errorf("reasoning text emitted %d times, want once", got)
+	}
+	if response.Usage == nil || response.Usage.InputTokens != 42 {
+		t.Errorf("Prompt().Usage = %+v, want 42 input tokens", response.Usage)
+	}
+}
+
 func TestPromptEmitsCompletedReasoningThoughtsWhenReasoningStreamingDisabled(t *testing.T) {
 	session := newFakeAppServerSession("codex_test/1.0.0", "thr-1", "turn-1")
 	queueNotification(session, "item/completed", map[string]any{
@@ -4807,6 +4879,7 @@ type fakeAppServerSession struct {
 	threadStartResp      appServerThreadStartResponse
 	threadResumeResp     appServerThreadResumeResponse
 	turnStartResp        appServerTurnStartResponse
+	turnStartRelease     <-chan struct{}
 	turnStartErr         error
 	threadListErr        error
 	threadUnsubscribeErr error
@@ -4927,7 +5000,7 @@ func (f *fakeAppServerSession) ThreadSettingsUpdate(_ context.Context, params ma
 	return nil
 }
 
-func (f *fakeAppServerSession) TurnStart(_ context.Context, params map[string]any) (appServerTurnStartResponse, error) {
+func (f *fakeAppServerSession) TurnStart(ctx context.Context, params map[string]any) (appServerTurnStartResponse, error) {
 	f.mu.Lock()
 	f.turnStartParams = append(f.turnStartParams, cloneAnyMap(params))
 	f.turnStarted = true
@@ -4942,6 +5015,13 @@ func (f *fakeAppServerSession) TurnStart(_ context.Context, params map[string]an
 
 	for _, event := range pending {
 		f.events <- event
+	}
+	if f.turnStartRelease != nil {
+		select {
+		case <-f.turnStartRelease:
+		case <-ctx.Done():
+			return appServerTurnStartResponse{}, ctx.Err()
+		}
 	}
 	return resp, nil
 }
