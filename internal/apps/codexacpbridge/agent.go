@@ -153,6 +153,7 @@ type codexProxySessionState struct {
 	latestRateLimits     map[string]any
 	latestUsage          map[string]any
 	pendingTerminalError any
+	lastNotices          map[string][32]byte
 }
 
 type pendingMCPToolCall struct {
@@ -1904,24 +1905,23 @@ func (a *codexACPProxyAgent) handleNotification(
 		status := stringValue(params, "status")
 		errText := stringValue(params, "error")
 		a.setSessionMCPStartupStatus(sessionID, name, status, errText)
+	case "warning", "configWarning", "deprecationNotice", "guardianWarning", "windows/worldWritableWarning":
+		if err := a.sendCodexNotice(ctx, sessionID, note.Method, params); err != nil {
+			return false, "", nil, nil, err
+		}
 	case "mcpServer/oauthLogin/completed":
 	case "model/rerouted":
 	case "model/verification":
-	case "configWarning":
-	case "deprecationNotice":
 	case "account/login/completed":
 	case "account/updated":
 	case "app/list/updated":
 	case "skills/changed":
 	case "externalAgentConfig/import/completed":
-	case "guardianWarning":
-	case "warning":
 	case "thread/compacted":
 	case "thread/archived":
 	case "thread/unarchived":
 	case "thread/closed":
 	case "thread/name/updated":
-	case "windows/worldWritableWarning":
 	case "windowsSandbox/setupCompleted":
 	case "thread/realtime/started":
 	case "thread/realtime/itemAdded":
