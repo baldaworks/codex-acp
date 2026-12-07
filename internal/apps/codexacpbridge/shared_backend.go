@@ -353,6 +353,10 @@ func (s *sharedAppServerSession) ThreadList(ctx context.Context, params map[stri
 	return s.backend.ThreadList(ctx, params)
 }
 
+func (s *sharedAppServerSession) ThreadDelete(ctx context.Context, threadID string) error {
+	return s.backend.ThreadDelete(ctx, threadID)
+}
+
 func (s *sharedAppServerSession) ThreadUnsubscribe(ctx context.Context, threadID string) (appServerThreadUnsubscribeResponse, error) {
 	return s.backend.ThreadUnsubscribe(ctx, threadID)
 }

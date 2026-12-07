@@ -50,6 +50,10 @@ func (s *lifecycleBackendSpy) ThreadList(context.Context, map[string]any) (appSe
 	return appServerThreadListResponse{}, nil
 }
 
+func (*lifecycleBackendSpy) ThreadDelete(context.Context, string) error {
+	return nil
+}
+
 func (s *lifecycleBackendSpy) ThreadUnsubscribe(context.Context, string) (appServerThreadUnsubscribeResponse, error) {
 	return appServerThreadUnsubscribeResponse{}, nil
 }

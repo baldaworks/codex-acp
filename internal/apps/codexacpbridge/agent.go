@@ -84,9 +84,10 @@ type codexACPProxyAgent struct {
 	conn               codexACPConnection
 	clientCapabilities acp.ClientCapabilities
 
-	mu           sync.Mutex
-	sessions     map[acp.SessionId]*codexProxySessionState
-	shuttingDown bool
+	mu                sync.Mutex
+	sessions          map[acp.SessionId]*codexProxySessionState
+	sessionOperations map[acp.SessionId]struct{}
+	shuttingDown      bool
 }
 
 type promptCompletion struct {
@@ -123,6 +124,7 @@ type codexProxySessionState struct {
 	cwd              string
 	config           codexAppConfig
 	threadID         string
+	ephemeral        bool
 	turnID           string
 	model            string
 	mode             string
@@ -180,6 +182,7 @@ func newCodexACPProxyAgent(
 		reasoningSummary:   defaultReasoningSummary,
 		mcpApprovalPolicy:  defaultMCPApprovalPolicy,
 		sessions:           make(map[acp.SessionId]*codexProxySessionState),
+		sessionOperations:  make(map[acp.SessionId]struct{}),
 	}
 }
 
@@ -231,6 +234,10 @@ func (a *codexACPProxyAgent) Initialize(_ context.Context, params acp.Initialize
 	a.mu.Unlock()
 
 	authDescription := "Authenticate with the native Codex login flow"
+	var deleteCapability *acp.SessionDeleteCapabilities
+	if a.extendedACP {
+		deleteCapability = &acp.SessionDeleteCapabilities{}
+	}
 	return acp.InitializeResponse{
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		AgentInfo: &acp.Implementation{
@@ -249,6 +256,7 @@ func (a *codexACPProxyAgent) Initialize(_ context.Context, params acp.Initialize
 			},
 			SessionCapabilities: acp.SessionCapabilities{
 				Close:  &acp.SessionCloseCapabilities{},
+				Delete: deleteCapability,
 				List:   &acp.SessionListCapabilities{},
 				Resume: &acp.SessionResumeCapabilities{},
 			},
@@ -331,6 +339,12 @@ func (a *codexACPProxyAgent) CloseSession(
 		return acp.CloseSessionResponse{}, acp.NewInvalidParams("session not found")
 	}
 
+	release, err := a.reserveSessionOperation(sessionID)
+	if err != nil {
+		return acp.CloseSessionResponse{}, err
+	}
+	defer release()
+
 	a.mu.Lock()
 	state, ok := a.sessions[sessionID]
 	if ok {
@@ -356,10 +370,6 @@ func (a *codexACPProxyAgent) CloseSession(
 		return acp.CloseSessionResponse{}, fmt.Errorf("thread/unsubscribe: %w", err)
 	}
 	return acp.CloseSessionResponse{}, nil
-}
-
-func (a *codexACPProxyAgent) DeleteSession(_ context.Context, _ acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
-	return acp.DeleteSessionResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionDelete)
 }
 
 func (a *codexACPProxyAgent) NewSession(ctx context.Context, params acp.NewSessionRequest) (acp.NewSessionResponse, error) {
@@ -483,6 +493,12 @@ func (a *codexACPProxyAgent) restoreSession(
 			return sessionRestoreResponse{}, acp.NewInvalidParams(err.Error())
 		}
 	}
+
+	release, err := a.reserveSessionOperation(sessionID)
+	if err != nil {
+		return sessionRestoreResponse{}, err
+	}
+	defer release()
 
 	a.mu.Lock()
 	if a.shuttingDown {
@@ -660,6 +676,7 @@ func newSessionState(
 		cwd:                 strings.TrimSpace(cwd),
 		config:              sessionConfig,
 		threadID:            strings.TrimSpace(thread.ID),
+		ephemeral:           thread.Ephemeral,
 		model:               sessionConfig.Model,
 		mcpServers:          mcpServers,
 		backend:             backend,
@@ -693,6 +710,11 @@ func (a *codexACPProxyAgent) Prompt(ctx context.Context, params acp.PromptReques
 	if err := a.rejectIfShuttingDown(); err != nil {
 		return acp.PromptResponse{}, err
 	}
+	release, err := a.reserveSessionOperation(params.SessionId)
+	if err != nil {
+		return acp.PromptResponse{}, err
+	}
+	defer release()
 	if err := a.ensureSessionBackend(ctx, params.SessionId); err != nil {
 		return acp.PromptResponse{}, err
 	}
@@ -733,6 +755,7 @@ func (a *codexACPProxyAgent) Prompt(ctx context.Context, params acp.PromptReques
 	}
 	doneCh := state.done
 	a.mu.Unlock()
+	release()
 
 	defer func() {
 		cancel()
@@ -967,6 +990,7 @@ func (a *codexACPProxyAgent) ensureSessionThread(ctx context.Context, sessionID 
 		return acp.NewInvalidParams("session not found")
 	}
 	state.threadID = strings.TrimSpace(startResp.Thread.ID)
+	state.ephemeral = startResp.Thread.Ephemeral
 	if strings.TrimSpace(state.model) == "" {
 		state.model = strings.TrimSpace(startResp.Model)
 	}

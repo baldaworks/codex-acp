@@ -82,6 +82,10 @@ func (s *appServerSessionSpy) ThreadList(context.Context, map[string]any) (appSe
 	return appServerThreadListResponse{}, nil
 }
 
+func (*appServerSessionSpy) ThreadDelete(context.Context, string) error {
+	return nil
+}
+
 func (s *appServerSessionSpy) ThreadUnsubscribe(context.Context, string) (appServerThreadUnsubscribeResponse, error) {
 	return appServerThreadUnsubscribeResponse{}, nil
 }
@@ -379,6 +383,63 @@ func TestAppServerExtendedACPCompatibility(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := parseAppServerIdentity(tc.userAgent).supportsExtendedACP(); got != tc.want {
 				t.Fatalf("extended ACP compatibility for %q = %t, want %t", tc.userAgent, got, tc.want)
+			}
+		})
+	}
+}
+
+type deleteSessionBackend struct {
+	appServerSessionSpy
+	calledWith string
+	deleteErr  error
+}
+
+func (b *deleteSessionBackend) ThreadDelete(_ context.Context, id string) error {
+	b.calledWith = id
+	return b.deleteErr
+}
+
+func TestDeleteSessionRetiresStateOnlyAfterProviderConfirmation(t *testing.T) {
+	t.Parallel()
+	const id acp.SessionId = "delete-test-thread"
+	for _, tc := range []struct {
+		name      string
+		rpcError  error
+		wantError bool
+		active    bool
+		ephemeral bool
+	}{
+		{name: "success"},
+		{name: "missing", rpcError: &appServerRPCError{Code: -32600, Message: "no rollout found for thread id " + string(id)}},
+		{name: "failure", rpcError: &appServerRPCError{Code: -32601}, wantError: true},
+		{name: "active", wantError: true, active: true},
+		{name: "ephemeral", ephemeral: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &deleteSessionBackend{
+				appServerSessionSpy: appServerSessionSpy{initializeResponse: appServerInitializeResponse{UserAgent: "codex-acp/0.174.0"}},
+				deleteErr:           tc.rpcError,
+			}
+			agent := newCodexACPProxyAgent(nil, "", codexAppConfig{}, nil)
+			agent.extendedACP = true
+			state := &codexProxySessionState{threadID: string(id), backend: backend, ephemeral: tc.ephemeral}
+			if tc.active {
+				state.done = make(chan promptCompletion, 1)
+			}
+			agent.sessions[id] = state
+			_, err := agent.DeleteSession(t.Context(), acp.DeleteSessionRequest{SessionId: id})
+			if (err != nil) != tc.wantError {
+				t.Fatalf("DeleteSession error = %v, want error %t", err, tc.wantError)
+			}
+			if _, exists := agent.sessions[id]; exists != tc.wantError {
+				t.Fatalf("local session remains = %t, want %t", exists, tc.wantError)
+			}
+			wantThread := string(id)
+			if tc.active || tc.ephemeral {
+				wantThread = ""
+			}
+			if backend.calledWith != wantThread {
+				t.Fatalf("backend delete target = %q, want %q", backend.calledWith, wantThread)
 			}
 		})
 	}

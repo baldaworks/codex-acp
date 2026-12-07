@@ -69,7 +69,7 @@ initialization runs before App Server discovery.
 
 | ACP area | Bridge coverage |
 | --- | --- |
-| Session lifecycle | List, resume without history replay, close, and ephemeral creation via Codex metadata. Delete and load are unsupported. |
+| Session lifecycle | List, resume without history replay, close, and ephemeral creation via Codex metadata. Persisted deletion is negotiated on supported backends. Load is unsupported. |
 | Session configuration | Model, reasoning effort and mode. Native system prompts and additional directories are unsupported. |
 | Prompt content | Text, images and resource links. Embedded resources and audio are unsupported. |
 | MCP | stdio and HTTP. SSE and draft MCP-over-ACP are unsupported. |

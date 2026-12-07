@@ -4976,6 +4976,10 @@ func (f *fakeAppServerSession) ThreadStart(_ context.Context, params map[string]
 	return f.threadStartResp, nil
 }
 
+func (*fakeAppServerSession) ThreadDelete(context.Context, string) error {
+	return nil
+}
+
 func (f *fakeAppServerSession) ThreadUnsubscribe(_ context.Context, threadID string) (appServerThreadUnsubscribeResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -52,6 +52,7 @@ type appServerThread struct {
 	Cwd       string `json:"cwd,omitempty"`
 	Name      string `json:"name,omitempty"`
 	UpdatedAt int64  `json:"updatedAt,omitempty"`
+	Ephemeral bool   `json:"ephemeral,omitempty"`
 }
 
 type appServerThreadStartResponse struct {
@@ -151,6 +152,7 @@ type appServerSession interface {
 	InitializeResponse() appServerInitializeResponse
 	Events() <-chan appServerEvent
 	ThreadList(ctx context.Context, params map[string]any) (appServerThreadListResponse, error)
+	ThreadDelete(ctx context.Context, threadID string) error
 	ThreadUnsubscribe(ctx context.Context, threadID string) (appServerThreadUnsubscribeResponse, error)
 	ThreadStart(ctx context.Context, params map[string]any) (appServerThreadStartResponse, error)
 	ThreadResume(ctx context.Context, params map[string]any) (appServerThreadResumeResponse, error)
@@ -253,6 +255,10 @@ func (b *appServerBackend) ThreadList(ctx context.Context, params map[string]any
 		return appServerThreadListResponse{}, err
 	}
 	return resp, nil
+}
+
+func (b *appServerBackend) ThreadDelete(ctx context.Context, threadID string) error {
+	return b.call(ctx, "thread/delete", map[string]any{"threadId": threadID}, nil)
 }
 
 func (b *appServerBackend) ThreadUnsubscribe(ctx context.Context, threadID string) (appServerThreadUnsubscribeResponse, error) {
