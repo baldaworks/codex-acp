@@ -123,6 +123,9 @@ func buildThreadSessionParamsBase(
 	if serviceTier := strings.TrimSpace(effectiveCfg.ServiceTier); serviceTier != "" {
 		params["serviceTier"] = serviceTier
 	}
+	if effectiveCfg.WorkspaceRoots != nil {
+		params["runtimeWorkspaceRoots"] = effectiveCfg.WorkspaceRoots
+	}
 	if effectiveCfg.Ephemeral != nil {
 		params["ephemeral"] = *effectiveCfg.Ephemeral
 	}

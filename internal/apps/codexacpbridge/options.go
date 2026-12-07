@@ -101,6 +101,7 @@ type codexAppConfig struct {
 	Profile               string
 	Sandbox               string
 	ServiceTier           string
+	WorkspaceRoots        []string
 }
 
 func (c codexAppConfig) withModel(model string) codexAppConfig {

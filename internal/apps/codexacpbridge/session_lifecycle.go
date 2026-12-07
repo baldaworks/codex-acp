@@ -104,3 +104,9 @@ func isMissingCodexRollout(err error, threadID string) bool {
 	return errors.As(err, &rpcErr) && rpcErr.Code == acp.NewInvalidRequest(nil).Code &&
 		rpcErr.Message == "no rollout found for thread id "+threadID
 }
+
+func unsubscribeRestoredThread(ctx context.Context, backend appServerSession, id string) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultBackendShutdownGracePeriod)
+	defer cancel()
+	_ = unsubscribeThread(cleanupCtx, backend, id)
+}

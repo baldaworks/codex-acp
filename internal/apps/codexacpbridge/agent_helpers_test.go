@@ -54,6 +54,10 @@ func (*lifecycleBackendSpy) ThreadTurns(context.Context, string, string) (appSer
 	return appServerTurnsPage{}, nil
 }
 
+func (*lifecycleBackendSpy) ThreadRead(context.Context, string) (appServerThread, error) {
+	return appServerThread{}, nil
+}
+
 func (*lifecycleBackendSpy) ThreadDelete(context.Context, string) error {
 	return nil
 }

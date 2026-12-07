@@ -70,7 +70,7 @@ initialization runs before App Server discovery.
 | ACP area | Bridge coverage |
 | --- | --- |
 | Session lifecycle | List, resume without history replay, close, and ephemeral creation via Codex metadata. Persisted deletion is negotiated on supported backends. Load replays paginated history before responding on supported backends. |
-| Session configuration | Model, reasoning effort and mode. Native text system prompts support append mode on new, load and resume. Additional directories are unsupported. |
+| Session configuration | Model, reasoning effort and mode. Native text system prompts support append mode on new, load and resume. Additional directories map to verified App Server runtime workspace roots. |
 | Prompt content | Text, images and resource links. Embedded resources retain their URI, media type and content. Audio blocks are unsupported. |
 | MCP | stdio and HTTP. SSE and draft MCP-over-ACP are unsupported. |
 | Authentication | Native terminal login. Logout and provider management are not advertised. |
@@ -91,6 +91,14 @@ Embedded resources are delivered as user context. Text and generic binary
 resources preserve the supplied text or base64 bytes in a labeled JSON
 input. Supported image blobs also get a native Codex image input. The
 bridge does not open the supplied URI or grant file permissions.
+
+On compatible App Servers, use `additionalDirectories` with absolute
+paths in `session/new`, `session/load`, or `session/resume`. The bridge
+retains the native sandbox and checks the backend's applied root list. The
+client supplies the entire additional-root list again on load or resume.
+Omitting it sends an empty list. If an already loaded thread retains a
+different root list, the bridge rejects the restore. The App Server's
+`thread/list` omits runtime roots, so ACP listings omit that optional field.
 
 Notification opt-outs depend on bridge flags:
 - `--message-streaming=false` -> opt out `item/agentMessage/delta`

@@ -362,6 +362,10 @@ func (s *sharedAppServerSession) ThreadTurns(ctx context.Context, threadID, curs
 	return s.backend.ThreadTurns(ctx, threadID, cursor)
 }
 
+func (s *sharedAppServerSession) ThreadRead(ctx context.Context, threadID string) (appServerThread, error) {
+	return s.backend.ThreadRead(ctx, threadID)
+}
+
 func (s *sharedAppServerSession) ThreadDelete(ctx context.Context, threadID string) error {
 	return s.backend.ThreadDelete(ctx, threadID)
 }
