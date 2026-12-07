@@ -362,3 +362,24 @@ func TestSplitCommandForLog(t *testing.T) {
 		t.Fatalf("args alias original slice: args[0] = %q, want %q", args[0], bridgeAppServerSubcommand)
 	}
 }
+
+func TestAppServerExtendedACPCompatibility(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, userAgent string
+		want            bool
+	}{
+		{name: "minimum", userAgent: "codex-acp/0.173.0 (Linux)", want: true},
+		{name: "newer", userAgent: "custom-bridge/0.174.0", want: true},
+		{name: "older", userAgent: "codex-acp/0.172.0"},
+		{name: "prerelease", userAgent: "codex-acp/0.175.0-alpha.1"},
+		{name: "unknown", userAgent: "codex-acp/unversioned"},
+		{name: "deferred"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseAppServerIdentity(tc.userAgent).supportsExtendedACP(); got != tc.want {
+				t.Fatalf("extended ACP compatibility for %q = %t, want %t", tc.userAgent, got, tc.want)
+			}
+		})
+	}
+}

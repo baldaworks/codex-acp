@@ -60,6 +60,22 @@ The adapter should project Codex backend events into ACP session semantics as fo
 The bridge always sets `initialize.capabilities.experimentalApi=true`.
 The bridge advertises ACP `sessionCapabilities.list={}`, `sessionCapabilities.close={}`, and `sessionCapabilities.resume={}`.
 
+The bridge derives backend compatibility from the App Server's own initialized
+user agent, independent of the ACP agent name and version. Stable Codex
+0.173.0 or newer is the baseline for extended session capabilities. Older,
+unversioned and prerelease backends retain the existing capability set.
+With `--defer-backend`, extended features are not negotiated because ACP
+initialization runs before App Server discovery.
+
+| ACP area | Bridge coverage |
+| --- | --- |
+| Session lifecycle | List, resume without history replay, close, and ephemeral creation via Codex metadata. Delete and load are unsupported. |
+| Session configuration | Model, reasoning effort and mode. Native system prompts and additional directories are unsupported. |
+| Prompt content | Text, images and resource links. Embedded resources and audio are unsupported. |
+| MCP | stdio and HTTP. SSE and draft MCP-over-ACP are unsupported. |
+| Authentication | Native terminal login. Logout and provider management are not advertised. |
+| Client-negotiated updates | Elicitation and existing streamed session updates. Native notices and compaction events are unsupported. |
+
 Notification opt-outs depend on bridge flags:
 - `--message-streaming=false` -> opt out `item/agentMessage/delta`
 - `--reasoning-streaming=false` -> opt out `item/reasoning/textDelta`; keep summary notifications enabled when summary thoughts are enabled

@@ -69,6 +69,7 @@ type codexACPConnection interface {
 type codexACPProxyAgent struct {
 	agentName    string
 	agentVersion string
+	extendedACP  bool
 
 	defaultConfig      codexAppConfig
 	sessionFactory     appServerBackendFactory
@@ -228,6 +229,7 @@ func (a *codexACPProxyAgent) Initialize(_ context.Context, params acp.Initialize
 	a.mu.Lock()
 	a.clientCapabilities = params.ClientCapabilities
 	a.mu.Unlock()
+
 	authDescription := "Authenticate with the native Codex login flow"
 	return acp.InitializeResponse{
 		ProtocolVersion: acp.ProtocolVersionNumber,
