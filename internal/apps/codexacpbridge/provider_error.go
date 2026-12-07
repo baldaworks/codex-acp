@@ -27,7 +27,7 @@ func (a *codexACPProxyAgent) providerRequestError(sessionID acp.SessionId, raw a
 		"provider_error": classifyProviderError(raw, a.sessionRateLimits(sessionID), time.Now()),
 		"error":          cloneJSONValue(raw),
 	}
-	return &acp.RequestError{Code: -32603, Message: "Provider request failed", Data: data}
+	return acp.NewRequestError(-32603, "Provider request failed", data)
 }
 
 func providerRPCRequestError(rpcErr *appServerRPCError) error {
@@ -47,14 +47,10 @@ func providerRPCRequestError(rpcErr *appServerRPCError) error {
 		providerError["scope"] = scope
 		providerError["message"] = providerErrorMessage(kind)
 	}
-	return &acp.RequestError{
-		Code:    -32603,
-		Message: "Provider request failed",
-		Data: map[string]any{
-			"provider_error": providerError,
-			"error":          raw,
-		},
-	}
+	return acp.NewRequestError(-32603, "Provider request failed", map[string]any{
+		"provider_error": providerError,
+		"error":          raw,
+	})
 }
 
 func providerErrorKindFromRPCCode(code int) (kind, scope string) {
