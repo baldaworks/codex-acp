@@ -235,8 +235,10 @@ func (a *codexACPProxyAgent) Initialize(_ context.Context, params acp.Initialize
 
 	authDescription := "Authenticate with the native Codex login flow"
 	var deleteCapability *acp.SessionDeleteCapabilities
+	var systemPromptCapability *acp.SessionSystemPromptCapabilities
 	if a.extendedACP {
 		deleteCapability = &acp.SessionDeleteCapabilities{}
+		systemPromptCapability = &acp.SessionSystemPromptCapabilities{}
 	}
 	return acp.InitializeResponse{
 		ProtocolVersion: acp.ProtocolVersionNumber,
@@ -255,10 +257,11 @@ func (a *codexACPProxyAgent) Initialize(_ context.Context, params acp.Initialize
 				EmbeddedContext: false,
 			},
 			SessionCapabilities: acp.SessionCapabilities{
-				Close:  &acp.SessionCloseCapabilities{},
-				Delete: deleteCapability,
-				List:   &acp.SessionListCapabilities{},
-				Resume: &acp.SessionResumeCapabilities{},
+				Close:        &acp.SessionCloseCapabilities{},
+				Delete:       deleteCapability,
+				List:         &acp.SessionListCapabilities{},
+				Resume:       &acp.SessionResumeCapabilities{},
+				SystemPrompt: systemPromptCapability,
 			},
 		},
 		AuthMethods: []acp.AuthMethod{
@@ -376,9 +379,9 @@ func (a *codexACPProxyAgent) NewSession(ctx context.Context, params acp.NewSessi
 	if err := a.rejectIfShuttingDown(); err != nil {
 		return acp.NewSessionResponse{}, err
 	}
-	sessionConfig, err := sessionConfigFromACP("session/new", params.Meta, a.defaultConfig)
+	sessionConfig, err := a.sessionConfigWithSystemPrompt("session/new", params.Meta, params.SystemPrompt)
 	if err != nil {
-		return acp.NewSessionResponse{}, acp.NewInvalidParams(err.Error())
+		return acp.NewSessionResponse{}, err
 	}
 	var mcpServers map[string]acp.McpServer
 	if len(params.McpServers) > 0 {
@@ -436,6 +439,7 @@ func (a *codexACPProxyAgent) ResumeSession(
 		params.McpServers,
 		params.Meta,
 		params.AdditionalDirectories,
+		params.SystemPrompt,
 		"session/resume",
 	)
 	if err != nil {
@@ -472,6 +476,7 @@ func (a *codexACPProxyAgent) restoreSession(
 	requestedMCPServers []acp.McpServer,
 	meta acp.Meta,
 	additionalDirectories []string,
+	prompt *acp.SystemPrompt,
 	method string,
 ) (sessionRestoreResponse, error) {
 	if err := a.rejectIfShuttingDown(); err != nil {
@@ -481,9 +486,9 @@ func (a *codexACPProxyAgent) restoreSession(
 		return sessionRestoreResponse{}, acp.NewInvalidParams("additionalDirectories is not supported")
 	}
 
-	sessionConfig, err := sessionConfigFromACP(method, meta, a.defaultConfig)
+	sessionConfig, err := a.sessionConfigWithSystemPrompt(method, meta, prompt)
 	if err != nil {
-		return sessionRestoreResponse{}, acp.NewInvalidParams(err.Error())
+		return sessionRestoreResponse{}, err
 	}
 
 	var mcpServers map[string]acp.McpServer

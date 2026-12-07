@@ -1,6 +1,7 @@
 package codexacp
 
 import (
+	acp "github.com/coder/acp-go-sdk"
 	"testing"
 )
 
@@ -121,5 +122,38 @@ func TestSessionConfigFromNewSessionMetaRejectsInvalidEnum(t *testing.T) {
 	}
 	if got, want := err.Error(), "invalid codex service tier \"slow\""; got != want {
 		t.Fatalf("error = %q, want %q", got, want)
+	}
+}
+
+func TestSessionConfigWithACPSystemPrompt(t *testing.T) {
+	t.Parallel()
+	agent := newCodexACPProxyAgent(nil, "", codexAppConfig{
+		BaseInstructions:      "base",
+		DeveloperInstructions: "developer",
+	}, nil)
+	agent.extendedACP = true
+	prompt := &acp.SystemPrompt{
+		Mode:    acp.SystemPromptModeAppend,
+		Content: []acp.ContentBlock{acp.TextBlock("first"), acp.TextBlock("second")},
+	}
+	cfg, err := agent.sessionConfigWithSystemPrompt("session/resume", nil, prompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DeveloperInstructions != "developer\n\nfirst\n\nsecond" || cfg.BaseInstructions != "base" {
+		t.Fatalf("unexpected instruction layers: %q, %q", cfg.BaseInstructions, cfg.DeveloperInstructions)
+	}
+	for _, invalid := range []*acp.SystemPrompt{
+		{Mode: acp.SystemPromptModeAppend},
+		{Mode: acp.SystemPromptModeAppend, Content: []acp.ContentBlock{{}}},
+		{Mode: acp.SystemPromptModeOverride, Content: prompt.Content},
+	} {
+		if _, err := agent.sessionConfigWithSystemPrompt("session/new", nil, invalid); err == nil {
+			t.Errorf("expected validation failure for %#v", invalid)
+		}
+	}
+	agent.extendedACP = false
+	if _, err := agent.sessionConfigWithSystemPrompt("session/new", nil, prompt); err == nil {
+		t.Fatal("accepted systemPrompt with unavailable capability")
 	}
 }

@@ -205,3 +205,32 @@ func optionalMetaBool(label string, value any) (*bool, error) {
 	out := boolValue
 	return &out, nil
 }
+
+// sessionConfigWithSystemPrompt applies ACP append instructions over the existing
+// Codex developer layer without changing base instructions or permissions.
+func (a *codexACPProxyAgent) sessionConfigWithSystemPrompt(
+	method string, meta acp.Meta, prompt *acp.SystemPrompt,
+) (codexAppConfig, error) {
+	cfg, err := sessionConfigFromACP(method, meta, a.defaultConfig)
+	if err != nil {
+		return codexAppConfig{}, acp.NewInvalidParams(err.Error())
+	}
+	if prompt == nil {
+		return cfg, nil
+	}
+	if !a.extendedACP || prompt.Mode != acp.SystemPromptModeAppend || len(prompt.Content) == 0 {
+		return codexAppConfig{}, acp.NewInvalidParams("unsupported ACP systemPrompt")
+	}
+	instructions := make([]string, 0, len(prompt.Content)+1)
+	if cfg.DeveloperInstructions != "" {
+		instructions = append(instructions, cfg.DeveloperInstructions)
+	}
+	for _, block := range prompt.Content {
+		if block.Text == nil {
+			return codexAppConfig{}, acp.NewInvalidParams("systemPrompt only accepts text content")
+		}
+		instructions = append(instructions, block.Text.Text)
+	}
+	cfg.DeveloperInstructions = strings.Join(instructions, "\n\n")
+	return cfg, nil
+}
