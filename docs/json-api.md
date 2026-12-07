@@ -69,8 +69,8 @@ initialization runs before App Server discovery.
 
 | ACP area | Bridge coverage |
 | --- | --- |
-| Session lifecycle | List, resume without history replay, close, and ephemeral creation via Codex metadata. Persisted deletion is negotiated on supported backends. Load is unsupported. |
-| Session configuration | Model, reasoning effort and mode. Native text system prompts support append mode on new and resume. Additional directories are unsupported. |
+| Session lifecycle | List, resume without history replay, close, and ephemeral creation via Codex metadata. Persisted deletion is negotiated on supported backends. Load replays paginated history before responding on supported backends. |
+| Session configuration | Model, reasoning effort and mode. Native text system prompts support append mode on new, load and resume. Additional directories are unsupported. |
 | Prompt content | Text, images and resource links. Embedded resources and audio are unsupported. |
 | MCP | stdio and HTTP. SSE and draft MCP-over-ACP are unsupported. |
 | Authentication | Native terminal login. Logout and provider management are not advertised. |
@@ -80,6 +80,12 @@ ACP `systemPrompt` in `append` mode adds text to the Codex developer
 instruction layer. On a resumed thread, Codex may retain its cached developer
 context until it rebuilds the prompt, such as after compaction. The bridge does
 not advertise `override`.
+
+History replay uses `thread/turns/list` in ascending order with full items.
+The bridge replays user text, agent messages, recorded plans, tool calls,
+configured reasoning lanes, and client-negotiated compaction. Local
+attachment paths are represented as resource links. Redacted provider
+artifacts are omitted and the bridge never reads attachments during replay.
 
 Notification opt-outs depend on bridge flags:
 - `--message-streaming=false` -> opt out `item/agentMessage/delta`

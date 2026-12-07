@@ -60,6 +60,11 @@ const (
 	errSessionBackendUnavailable = "session backend unavailable"
 )
 
+const (
+	itemTypeAgentMessage = "agentMessage"
+	itemTypeReasoning    = "reasoning"
+)
+
 type codexACPConnection interface {
 	SessionUpdate(ctx context.Context, params acp.SessionNotification) error
 	RequestPermission(ctx context.Context, params acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error)
@@ -247,6 +252,7 @@ func (a *codexACPProxyAgent) Initialize(_ context.Context, params acp.Initialize
 			Version: a.agentVersion,
 		},
 		AgentCapabilities: acp.AgentCapabilities{
+			LoadSession: a.extendedACP,
 			McpCapabilities: acp.McpCapabilities{
 				Http: true,
 				Sse:  false,
@@ -421,13 +427,6 @@ func (a *codexACPProxyAgent) NewSession(ctx context.Context, params acp.NewSessi
 	return resp, nil
 }
 
-func (a *codexACPProxyAgent) LoadSession(
-	_ context.Context,
-	_ acp.LoadSessionRequest,
-) (acp.LoadSessionResponse, error) {
-	return acp.LoadSessionResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionLoad)
-}
-
 func (a *codexACPProxyAgent) ResumeSession(
 	ctx context.Context,
 	params acp.ResumeSessionRequest,
@@ -521,11 +520,31 @@ func (a *codexACPProxyAgent) restoreSession(
 		return sessionRestoreResponse{}, err
 	}
 
+	replay := method == acp.AgentMethodSessionLoad
+	if replay && !parseAppServerIdentity(backend.InitializeResponse().UserAgent).supportsExtendedACP() {
+		_ = backend.Close()
+		_ = backend.Wait()
+		return sessionRestoreResponse{}, acp.NewMethodNotFound(method)
+	}
 	resumeResp, err := backend.ThreadResume(ctx, buildThreadResumeParams(string(sessionID), cwd, sessionConfig, sessionConfig.Model, mcpServers))
 	if err != nil {
 		_ = backend.Close()
 		_ = backend.Wait()
+		if replay && isMissingCodexRollout(err, string(sessionID)) {
+			return sessionRestoreResponse{}, acp.NewRequestError(-32002, "Session not found", map[string]any{"sessionId": sessionID})
+		}
 		return sessionRestoreResponse{}, fmt.Errorf("thread/resume: %w", err)
+	}
+
+	if replay {
+		if err := a.replaySessionHistory(ctx, backend, sessionID, resumeResp.Thread); err != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultBackendShutdownGracePeriod)
+			_ = unsubscribeThread(cleanupCtx, backend, resumeResp.Thread.ID)
+			cancel()
+			_ = backend.Close()
+			_ = backend.Wait()
+			return sessionRestoreResponse{}, err
+		}
 	}
 
 	sessionState := newSessionStateFromThreadResume(cwd, sessionConfig, mcpServers, backend, resumeResp)
@@ -1659,11 +1678,11 @@ func (a *codexACPProxyAgent) handleNotification(
 		if itemType == "" || itemID == "" {
 			return false, "", nil, nil, nil
 		}
-		if itemType == "agentMessage" {
+		if itemType == itemTypeAgentMessage {
 			a.noteAgentMessageStarted(sessionID, item)
 			return false, "", nil, nil, nil
 		}
-		if itemType == "reasoning" {
+		if itemType == itemTypeReasoning {
 			a.noteReasoningStarted(sessionID, item)
 			return false, "", nil, nil, nil
 		}
@@ -1690,13 +1709,13 @@ func (a *codexACPProxyAgent) handleNotification(
 			return false, "", nil, nil, nil
 		}
 		itemType := stringValue(item, "type")
-		if itemType == "agentMessage" {
+		if itemType == itemTypeAgentMessage {
 			if err := a.handleCompletedAgentMessage(ctx, sessionID, item); err != nil {
 				return false, "", nil, nil, err
 			}
 			return false, "", nil, nil, nil
 		}
-		if itemType == "reasoning" {
+		if itemType == itemTypeReasoning {
 			if err := a.handleCompletedReasoning(ctx, sessionID, item); err != nil {
 				return false, "", nil, nil, err
 			}

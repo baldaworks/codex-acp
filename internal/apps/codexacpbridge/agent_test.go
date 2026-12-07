@@ -4976,6 +4976,10 @@ func (f *fakeAppServerSession) ThreadStart(_ context.Context, params map[string]
 	return f.threadStartResp, nil
 }
 
+func (*fakeAppServerSession) ThreadTurns(context.Context, string, string) (appServerTurnsPage, error) {
+	return appServerTurnsPage{}, nil
+}
+
 func (*fakeAppServerSession) ThreadDelete(context.Context, string) error {
 	return nil
 }

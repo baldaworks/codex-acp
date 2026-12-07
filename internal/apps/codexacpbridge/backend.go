@@ -153,6 +153,7 @@ type appServerSession interface {
 	Events() <-chan appServerEvent
 	ThreadList(ctx context.Context, params map[string]any) (appServerThreadListResponse, error)
 	ThreadDelete(ctx context.Context, threadID string) error
+	ThreadTurns(ctx context.Context, threadID, cursor string) (appServerTurnsPage, error)
 	ThreadUnsubscribe(ctx context.Context, threadID string) (appServerThreadUnsubscribeResponse, error)
 	ThreadStart(ctx context.Context, params map[string]any) (appServerThreadStartResponse, error)
 	ThreadResume(ctx context.Context, params map[string]any) (appServerThreadResumeResponse, error)

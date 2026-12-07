@@ -82,6 +82,10 @@ func (s *appServerSessionSpy) ThreadList(context.Context, map[string]any) (appSe
 	return appServerThreadListResponse{}, nil
 }
 
+func (*appServerSessionSpy) ThreadTurns(context.Context, string, string) (appServerTurnsPage, error) {
+	return appServerTurnsPage{}, nil
+}
+
 func (*appServerSessionSpy) ThreadDelete(context.Context, string) error {
 	return nil
 }
