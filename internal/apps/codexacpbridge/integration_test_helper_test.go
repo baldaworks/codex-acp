@@ -22,6 +22,7 @@ type integrationACPClientConfig struct {
 	WorkingDir string
 	Stderr     io.Writer
 	Env        []string
+	OnUpdate   func(acp.SessionNotification)
 }
 
 type integrationExtendedSessionNotification struct {
@@ -38,9 +39,10 @@ type integrationPromptState struct {
 }
 
 type integrationACPClient struct {
-	cmd   *exec.Cmd
-	stdin io.WriteCloser
-	conn  *acp.ClientSideConnection
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	conn     *acp.ClientSideConnection
+	onUpdate func(acp.SessionNotification)
 
 	activeMu sync.Mutex
 	active   map[acp.SessionId]*integrationPromptState
@@ -84,9 +86,10 @@ func newIntegrationACPClient(ctx context.Context, cfg integrationACPClientConfig
 	}
 
 	client := &integrationACPClient{
-		cmd:    cmd,
-		stdin:  stdin,
-		active: map[acp.SessionId]*integrationPromptState{},
+		cmd:      cmd,
+		stdin:    stdin,
+		active:   map[acp.SessionId]*integrationPromptState{},
+		onUpdate: cfg.OnUpdate,
 	}
 	client.conn = acp.NewClientSideConnection(client, stdin, stdout)
 
@@ -239,6 +242,9 @@ func (c *integrationACPClient) CreateElicitation(_ context.Context, _ acp.Create
 }
 
 func (c *integrationACPClient) SessionUpdate(_ context.Context, params acp.SessionNotification) error {
+	if c.onUpdate != nil {
+		c.onUpdate(params)
+	}
 	c.activeMu.Lock()
 	active := c.active[params.SessionId]
 	c.activeMu.Unlock()

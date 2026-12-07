@@ -913,6 +913,12 @@ func (a *codexACPProxyAgent) SetSessionConfigOption(
 		return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(sessionConfigOptionValueUnsupported)
 	}
 
+	release, err := a.reserveSessionOperation(req.SessionId)
+	if err != nil {
+		return acp.SetSessionConfigOptionResponse{}, err
+	}
+	defer release()
+
 	switch strings.TrimSpace(string(req.ConfigId)) {
 	case sessionConfigIDModel:
 		nextModel := strings.TrimSpace(string(req.Value))
@@ -946,6 +952,9 @@ func (a *codexACPProxyAgent) SetSessionMode(_ context.Context, params acp.SetSes
 	defer a.mu.Unlock()
 	if a.shuttingDown {
 		return acp.SetSessionModeResponse{}, errors.New(errBridgeShuttingDown)
+	}
+	if _, busy := a.sessionOperations[params.SessionId]; busy {
+		return acp.SetSessionModeResponse{}, acp.NewInvalidRequest("session operation already active")
 	}
 	state, ok := a.sessions[params.SessionId]
 	if !ok {

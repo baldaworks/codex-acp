@@ -58,7 +58,10 @@ The adapter should project Codex backend events into ACP session semantics as fo
 ### Initialize negotiation
 
 The bridge always sets `initialize.capabilities.experimentalApi=true`.
-The bridge advertises ACP `sessionCapabilities.list={}`, `sessionCapabilities.close={}`, and `sessionCapabilities.resume={}`.
+The bridge advertises ACP `sessionCapabilities.list={}`, `sessionCapabilities.close={}`,
+and `sessionCapabilities.resume={}`. A compatible App Server adds `loadSession`,
+`sessionCapabilities.delete`, `sessionCapabilities.systemPrompt`, and
+`sessionCapabilities.additionalDirectories`.
 
 The bridge derives backend compatibility from the App Server's own initialized
 user agent, independent of the ACP agent name and version. Stable Codex
@@ -80,6 +83,11 @@ ACP `systemPrompt` in `append` mode adds text to the Codex developer
 instruction layer. On a resumed thread, Codex may retain its cached developer
 context until it rebuilds the prompt, such as after compaction. The bridge does
 not advertise `override`.
+
+`session/delete` permanently removes a saved thread through App Server, which
+also deletes provider-owned descendants. It rejects a conflicting live prompt.
+An ephemeral root has no persisted rollout; the bridge releases its live
+subscription. `session/close` keeps saved history available for later resume.
 
 History replay uses `thread/turns/list` in ascending order with full items.
 The bridge replays user text, agent messages, recorded plans, tool calls,
