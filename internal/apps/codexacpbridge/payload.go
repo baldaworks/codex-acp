@@ -212,7 +212,11 @@ func buildTurnInputItems(prompt []acp.ContentBlock) ([]any, error) {
 			}
 			items = append(items, textInputItem(text))
 		case block.Resource != nil:
-			return nil, fmt.Errorf("unsupported prompt content block type: resource")
+			resourceItems, err := embeddedResourceInput(block.Resource.Resource)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, resourceItems...)
 		default:
 			return nil, fmt.Errorf("unsupported prompt content block type: unknown")
 		}

@@ -71,7 +71,7 @@ initialization runs before App Server discovery.
 | --- | --- |
 | Session lifecycle | List, resume without history replay, close, and ephemeral creation via Codex metadata. Persisted deletion is negotiated on supported backends. Load replays paginated history before responding on supported backends. |
 | Session configuration | Model, reasoning effort and mode. Native text system prompts support append mode on new, load and resume. Additional directories are unsupported. |
-| Prompt content | Text, images and resource links. Embedded resources and audio are unsupported. |
+| Prompt content | Text, images and resource links. Embedded resources retain their URI, media type and content. Audio blocks are unsupported. |
 | MCP | stdio and HTTP. SSE and draft MCP-over-ACP are unsupported. |
 | Authentication | Native terminal login. Logout and provider management are not advertised. |
 | Client-negotiated updates | Elicitation and existing streamed session updates. Notices and compaction events are opt-in. |
@@ -86,6 +86,11 @@ The bridge replays user text, agent messages, recorded plans, tool calls,
 configured reasoning lanes, and client-negotiated compaction. Local
 attachment paths are represented as resource links. Redacted provider
 artifacts are omitted and the bridge never reads attachments during replay.
+
+Embedded resources are delivered as user context. Text and generic binary
+resources preserve the supplied text or base64 bytes in a labeled JSON
+input. Supported image blobs also get a native Codex image input. The
+bridge does not open the supplied URI or grant file permissions.
 
 Notification opt-outs depend on bridge flags:
 - `--message-streaming=false` -> opt out `item/agentMessage/delta`

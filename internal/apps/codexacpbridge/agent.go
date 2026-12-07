@@ -263,7 +263,7 @@ func (a *codexACPProxyAgent) Initialize(_ context.Context, params acp.Initialize
 			PromptCapabilities: acp.PromptCapabilities{
 				Audio:           false,
 				Image:           true,
-				EmbeddedContext: false,
+				EmbeddedContext: true,
 			},
 			SessionCapabilities: acp.SessionCapabilities{
 				Close:        &acp.SessionCloseCapabilities{},
