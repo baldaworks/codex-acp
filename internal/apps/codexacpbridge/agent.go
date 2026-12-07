@@ -717,6 +717,8 @@ func (a *codexACPProxyAgent) Prompt(ctx context.Context, params acp.PromptReques
 		return acp.PromptResponse{}, errors.New(errSessionBackendUnavailable)
 	}
 	promptCtx, cancel := context.WithCancel(ctx)
+	// App Server can emit turn events before the turn/start response arrives.
+	state.resetTurnState()
 	state.cancel = cancel
 	state.done = make(chan promptCompletion, 1)
 	backend := state.backend
@@ -730,12 +732,8 @@ func (a *codexACPProxyAgent) Prompt(ctx context.Context, params acp.PromptReques
 	doneCh := state.done
 	a.mu.Unlock()
 
-	turnStartParams, err := buildTurnStartParams(threadID, params.Prompt, model, reasoningEffort, reasoningSummary)
-	if err != nil {
-		return acp.PromptResponse{}, acp.NewInvalidParams(err.Error())
-	}
-
 	defer func() {
+		cancel()
 		a.mu.Lock()
 		if current := a.sessions[params.SessionId]; current != nil {
 			if current.done == doneCh {
@@ -748,6 +746,11 @@ func (a *codexACPProxyAgent) Prompt(ctx context.Context, params acp.PromptReques
 		a.mu.Unlock()
 	}()
 
+	turnStartParams, err := buildTurnStartParams(threadID, params.Prompt, model, reasoningEffort, reasoningSummary)
+	if err != nil {
+		return acp.PromptResponse{}, acp.NewInvalidParams(err.Error())
+	}
+
 	turnStart, err := backend.TurnStart(promptCtx, turnStartParams)
 	if err != nil {
 		var rpcErr *appServerRPCError
@@ -758,14 +761,9 @@ func (a *codexACPProxyAgent) Prompt(ctx context.Context, params acp.PromptReques
 	}
 	turnID := strings.TrimSpace(turnStart.Turn.ID)
 	a.mu.Lock()
-	if current := a.sessions[params.SessionId]; current != nil {
+	// A notification may already have bound or completed this turn.
+	if current := a.sessions[params.SessionId]; current != nil && current.done == doneCh && current.turnID == "" && len(doneCh) == 0 {
 		current.turnID = turnID
-		current.agentMessageItems = make(map[string]agentMessageItemState)
-		current.reasoningItems = make(map[string]reasoningItemState)
-		current.planItems = make(map[string]planItemState)
-		current.planOrder = nil
-		current.pendingRequests = make(map[string]string)
-		current.latestUsage = nil
 	}
 	a.mu.Unlock()
 
@@ -1451,18 +1449,16 @@ func (a *codexACPProxyAgent) currentSessionCorrelation(sessionID acp.SessionId) 
 
 func (a *codexACPProxyAgent) completePrompt(sessionID acp.SessionId, completion promptCompletion) {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	state := a.sessions[sessionID]
 	if state == nil || state.done == nil {
-		a.mu.Unlock()
 		return
 	}
-	doneCh := state.done
 	state.turnID = ""
 	state.pendingRequests = nil
-	a.mu.Unlock()
 
 	select {
-	case doneCh <- completion:
+	case state.done <- completion:
 	default:
 	}
 }
@@ -1539,21 +1535,17 @@ func (a *codexACPProxyAgent) handleNotification(
 		if !hasActivePrompt {
 			return false, "", nil, nil, nil
 		}
-		if strings.TrimSpace(turnID) == "" && note.Method != methodTurnStarted {
-			if nextTurnID := strings.TrimSpace(stringValue(params, "turnId")); nextTurnID != "" {
-				a.syncTurnID(sessionID, nextTurnID)
-				turnID = nextTurnID
+		if note.Method != methodTurnStarted {
+			if strings.TrimSpace(turnID) == "" {
+				if nextTurnID := strings.TrimSpace(stringValue(params, "turnId")); nextTurnID != "" {
+					a.syncTurnID(sessionID, nextTurnID)
+					turnID = nextTurnID
+				}
+			}
+			if strings.TrimSpace(turnID) == "" || !matchesTurnID(params, turnID) {
+				return false, "", nil, nil, nil
 			}
 		}
-		if strings.TrimSpace(turnID) == "" {
-			return false, "", nil, nil, nil
-		}
-		if note.Method != methodTurnStarted && !matchesTurnID(params, turnID) {
-			return false, "", nil, nil, nil
-		}
-	}
-	if note.Method == methodTurnStarted && !hasActivePrompt {
-		return false, "", nil, nil, nil
 	}
 
 	switch note.Method {
@@ -1573,11 +1565,7 @@ func (a *codexACPProxyAgent) handleNotification(
 	case "turn/diff/updated":
 	case methodTurnStarted:
 		turn := mapValue(params, "turn")
-		startedTurnID := stringValue(turn, "id")
-		if startedTurnID != "" {
-			a.syncTurnID(sessionID, startedTurnID)
-		}
-		a.resetTurnState(sessionID)
+		a.syncStartedTurnID(sessionID, stringValue(turn, "id"))
 	case methodAgentMessageDelta:
 		if !a.messageStreaming {
 			return false, "", nil, nil, nil
@@ -3096,19 +3084,16 @@ func hookRunSummary(run map[string]any) string {
 	return strings.TrimSpace(strings.Join(parts, " "))
 }
 
-func (a *codexACPProxyAgent) resetTurnState(sessionID acp.SessionId) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if state := a.sessions[sessionID]; state != nil {
-		state.agentMessageItems = make(map[string]agentMessageItemState)
-		state.reasoningItems = make(map[string]reasoningItemState)
-		state.planItems = make(map[string]planItemState)
-		state.planOrder = nil
-		state.pendingRequests = make(map[string]string)
-		state.pendingMCPToolCalls = make(map[string]pendingMCPToolCall)
-		state.latestUsage = nil
-		state.pendingTerminalError = nil
-	}
+// resetTurnState must be called with the agent mutex held.
+func (state *codexProxySessionState) resetTurnState() {
+	state.agentMessageItems = make(map[string]agentMessageItemState)
+	state.reasoningItems = make(map[string]reasoningItemState)
+	state.planItems = make(map[string]planItemState)
+	state.planOrder = nil
+	state.pendingRequests = make(map[string]string)
+	state.pendingMCPToolCalls = make(map[string]pendingMCPToolCall)
+	state.latestUsage = nil
+	state.pendingTerminalError = nil
 }
 
 func optionalRawStringValue(m map[string]any, key string) (string, bool) {
@@ -3951,6 +3936,23 @@ func (a *codexACPProxyAgent) syncTurnID(sessionID acp.SessionId, nextTurnID stri
 	if state := a.sessions[sessionID]; state != nil {
 		state.turnID = trimmed
 	}
+}
+
+func (a *codexACPProxyAgent) syncStartedTurnID(sessionID acp.SessionId, nextTurnID string) {
+	trimmed := strings.TrimSpace(nextTurnID)
+	if trimmed == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	state := a.sessions[sessionID]
+	if state == nil || state.done == nil || len(state.done) != 0 {
+		return
+	}
+	if state.turnID != "" && state.turnID != trimmed {
+		state.resetTurnState()
+	}
+	state.turnID = trimmed
 }
 
 func (a *codexACPProxyAgent) markPendingRequest(sessionID acp.SessionId, requestID string, method string) {
