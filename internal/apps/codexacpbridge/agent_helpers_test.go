@@ -10,6 +10,24 @@ import (
 	"github.com/rs/zerolog"
 )
 
+func testACPMetadata(t *testing.T, values map[string]any) acp.Meta {
+	t.Helper()
+	meta, err := acp.NewMeta(values)
+	if err != nil {
+		t.Fatalf("encode ACP metadata: %v", err)
+	}
+	return meta
+}
+
+func requireJSONMap(t *testing.T, raw json.RawMessage) map[string]any {
+	t.Helper()
+	var result map[string]any
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("decode ACP JSON object: %v", err)
+	}
+	return result
+}
+
 type lifecycleBackendSpy struct {
 	closeCalls     int
 	waitCalls      int
@@ -106,7 +124,7 @@ func TestAuthenticateRejectsTerminalAndUnknownMethods(t *testing.T) {
 	}, "agent", codexAppConfig{}, &logger)
 
 	for _, methodID := range []string{codexLoginAuthMethodID, "unknown"} {
-		_, err := agent.Authenticate(context.Background(), acp.AuthenticateRequest{MethodId: methodID})
+		_, err := agent.Authenticate(context.Background(), acp.AuthenticateRequest{MethodId: acp.AuthMethodId(methodID)})
 		if err == nil {
 			t.Fatalf("Authenticate(%q) error = nil, want invalid params", methodID)
 		}

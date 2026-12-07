@@ -133,7 +133,7 @@ func TestNewSessionAppliesCodexMetaOverridesToThreadStart(t *testing.T) {
 
 	resp, err := agent.NewSession(context.Background(), acp.NewSessionRequest{
 		Cwd: "/tmp/work",
-		Meta: map[string]any{
+		Meta: testACPMetadata(t, map[string]any{
 			"codex": map[string]any{
 				"sandbox":               testSandboxWorkspaceWrite,
 				"approvalPolicy":        testApprovalOnRequest,
@@ -155,7 +155,7 @@ func TestNewSessionAppliesCodexMetaOverridesToThreadStart(t *testing.T) {
 					"model_reasoning_effort": testReasoningXHigh,
 				},
 			},
-		},
+		}),
 		McpServers: []acp.McpServer{
 			{
 				Stdio: &acp.McpServerStdio{
@@ -172,8 +172,7 @@ func TestNewSessionAppliesCodexMetaOverridesToThreadStart(t *testing.T) {
 	if got, want := string(resp.SessionId), testThreadOne; got != want {
 		t.Fatalf("NewSession().SessionId = %q, want %q", got, want)
 	}
-	meta := resp.Meta
-	codexMeta := mapValue(meta, "codex")
+	codexMeta := requireJSONMap(t, resp.Meta["codex"])
 	mcpMeta := mapValue(codexMeta, "mcp")
 	if got := stringValue(mcpMeta, "contract"); got != mcpContractMerge {
 		t.Fatalf("NewSession()._meta.codex.mcp.contract = %q, want %q", got, mcpContractMerge)
@@ -258,9 +257,9 @@ func TestNewSessionRejectsCustomSessionIDMeta(t *testing.T) {
 
 	_, err := agent.NewSession(context.Background(), acp.NewSessionRequest{
 		Cwd: "/tmp/work",
-		Meta: map[string]any{
+		Meta: testACPMetadata(t, map[string]any{
 			"sessionId": "session-meta-1",
-		},
+		}),
 	})
 	if err == nil {
 		t.Fatal("NewSession() error = nil, want non-nil")
@@ -282,11 +281,11 @@ func TestNewSessionRejectsUnsupportedCodexMetaKey(t *testing.T) {
 
 	_, err := agent.NewSession(context.Background(), acp.NewSessionRequest{
 		Cwd: "/tmp/work",
-		Meta: map[string]any{
+		Meta: testACPMetadata(t, map[string]any{
 			"codex": map[string]any{
 				"unsupported": true,
 			},
-		},
+		}),
 	})
 	if err == nil {
 		t.Fatal("NewSession() error = nil, want non-nil")
@@ -335,7 +334,7 @@ func TestInitializeAdvertisesImagePromptCapability(t *testing.T) {
 	if auth.Terminal == nil {
 		t.Fatal("authMethods[0].Terminal = nil, want terminal auth")
 	}
-	if got, want := auth.Terminal.Id, codexLoginAuthMethodID; got != want {
+	if got, want := string(auth.Terminal.Id), codexLoginAuthMethodID; got != want {
 		t.Fatalf("auth method id = %q, want %q", got, want)
 	}
 	if got, want := auth.Terminal.Type, "terminal"; got != want {
@@ -952,13 +951,13 @@ func TestResumeSessionAcceptsPriorBridgeMCPMeta(t *testing.T) {
 	_, err := agent.ResumeSession(context.Background(), acp.ResumeSessionRequest{
 		SessionId: "thr-live",
 		Cwd:       "/tmp/work",
-		Meta: map[string]any{
+		Meta: testACPMetadata(t, map[string]any{
 			"codex": map[string]any{
 				"mcp": map[string]any{
 					"contract": "merge",
 				},
 			},
-		},
+		}),
 	})
 	if err != nil {
 		t.Fatalf("ResumeSession() error = %v", err)
@@ -2814,11 +2813,12 @@ func TestPromptBridgesCommandApprovalRequest(t *testing.T) {
 		t.Fatalf("permission requests = %d, want 1", got)
 	}
 	request := conn.permissionRequests[0]
-	if len(request.ToolCall.Content) != 1 || request.ToolCall.Content[0].Content == nil || request.ToolCall.Content[0].Content.Content.Text == nil {
-		t.Fatalf("permission content = %#v, want one text block", request.ToolCall.Content)
+	content, _ := request.ToolCall.Content.Value()
+	if len(content) != 1 || content[0].Content == nil || content[0].Content.Content.Text == nil {
+		t.Fatalf("permission content = %#v, want one text block", content)
 	}
 	wantContent := "The command needs network access.\n\nCommand:\n```sh\ncurl example.com\n```\n\nWorking directory: `/tmp/work`"
-	if got := request.ToolCall.Content[0].Content.Content.Text.Text; got != wantContent {
+	if got := content[0].Content.Content.Text.Text; got != wantContent {
 		t.Fatalf("permission content = %q, want %q", got, wantContent)
 	}
 	responses := session.responsesSnapshot()
@@ -3294,10 +3294,7 @@ func TestPromptStopsOnErrorNotificationWithoutRetry(t *testing.T) {
 		Prompt:    []acp.ContentBlock{acp.TextBlock("hello")},
 	})
 	reqErr := requireProviderRequestError(t, err)
-	data, ok := reqErr.Data.(map[string]any)
-	if !ok {
-		t.Fatalf("RequestError.Data type = %T, want map[string]any", reqErr.Data)
-	}
+	data := requireJSONMap(t, reqErr.Data)
 	errMeta := mapValue(data, "error")
 	if got := stringValue(errMeta, "message"); got != "fatal boom" {
 		t.Fatalf("PromptResponse.Meta.error.message = %q, want %q", got, "fatal boom")
@@ -3346,10 +3343,7 @@ func TestPromptPreservesTurnStartRPCError(t *testing.T) {
 		Prompt:    []acp.ContentBlock{acp.TextBlock("hello")},
 	})
 	reqErr := requireProviderRequestError(t, err)
-	data, ok := reqErr.Data.(map[string]any)
-	if !ok {
-		t.Fatalf("RequestError.Data type = %T, want map[string]any", reqErr.Data)
-	}
+	data := requireJSONMap(t, reqErr.Data)
 	providerError := mapValue(data, "provider_error")
 	if providerError["kind"] != providerErrorInvalidRequest || providerError["scope"] != providerErrorScopeRequest {
 		t.Errorf("provider_error = %#v, want invalid request", providerError)
@@ -3444,10 +3438,7 @@ func TestPromptMetaIncludesTurnFailureErrorDetails(t *testing.T) {
 		Prompt:    []acp.ContentBlock{acp.TextBlock("hello")},
 	})
 	reqErr := requireProviderRequestError(t, err)
-	data, ok := reqErr.Data.(map[string]any)
-	if !ok {
-		t.Fatalf("RequestError.Data type = %T, want map[string]any", reqErr.Data)
-	}
+	data := requireJSONMap(t, reqErr.Data)
 	errMeta := mapValue(data, "error")
 	if got := stringValue(errMeta, "message"); got != "model not supported" {
 		t.Fatalf("PromptResponse.Meta.error.message = %q, want %q", got, "model not supported")
@@ -3554,8 +3545,7 @@ func TestPromptMetaIncludesRequestedMCPStartupStatusOnly(t *testing.T) {
 		t.Fatalf("Prompt() error = %v", err)
 	}
 
-	meta := promptResp.Meta
-	codexMeta := mapValue(meta, "codex")
+	codexMeta := requireJSONMap(t, promptResp.Meta["codex"])
 	mcpMeta := mapValue(codexMeta, "mcp")
 	if got := stringValue(mcpMeta, "contract"); got != mcpContractMerge {
 		t.Fatalf("PromptResponse.Meta.codex.mcp.contract = %q, want %q", got, mcpContractMerge)
@@ -4229,8 +4219,8 @@ func TestPromptBridgesMcpElicitationRequest(t *testing.T) {
 		permissionResponse: acp.RequestPermissionResponse{
 			Outcome: acp.NewRequestPermissionOutcomeSelected("opt-1"),
 		},
-		elicitationResponse: acp.UnstableCreateElicitationResponse{
-			Accept: &acp.UnstableCreateElicitationAccept{Action: decisionAccept, Content: map[string]any{}},
+		elicitationResponse: acp.CreateElicitationResponse{
+			Accept: &acp.CreateElicitationAccept{Action: decisionAccept, Content: map[string]acp.ElicitationContentValue{}},
 		},
 	}
 	l := zerolog.Nop()
@@ -4381,41 +4371,54 @@ func TestIsMCPToolApproval(t *testing.T) {
 
 func TestForwardMCPElicitationRequiresCapabilityAndForwardsAcceptedForm(t *testing.T) {
 	logger := zerolog.Nop()
-	conn := &fakeACPAppConnection{elicitationResponse: acp.UnstableCreateElicitationResponse{
-		Accept: &acp.UnstableCreateElicitationAccept{Action: decisionAccept, Content: map[string]any{"project": "balda"}},
+	conn := &fakeACPAppConnection{elicitationResponse: acp.CreateElicitationResponse{
+		Accept: &acp.CreateElicitationAccept{Action: decisionAccept, Content: map[string]acp.ElicitationContentValue{"project": {String: acp.Ptr(acp.ElicitationContentValueString("balda"))}}},
 	}}
 	agent := newCodexACPProxyAgent(nil, "agent", codexAppConfig{}, &logger)
 	agent.setConnection(conn)
 	params := map[string]any{"mode": "form", "message": "Project?", "requestedSchema": map[string]any{"type": "object"}}
-	if got := stringValue(agent.forwardMCPElicitation(context.Background(), nil, params), "action"); got != decisionCancel {
+	if got := stringValue(agent.forwardMCPElicitation(context.Background(), testThreadOne, nil, params), "action"); got != decisionCancel {
 		t.Fatalf("without capability action = %q, want %q", got, decisionCancel)
 	}
 	_, _ = agent.Initialize(context.Background(), acp.InitializeRequest{ClientCapabilities: acp.ClientCapabilities{Elicitation: &acp.ElicitationCapabilities{Form: &acp.ElicitationFormCapabilities{}}}})
-	response := agent.forwardMCPElicitation(context.Background(), nil, params)
+	response := agent.forwardMCPElicitation(context.Background(), testThreadOne, nil, params)
 	if got := stringValue(response, "action"); got != decisionAccept {
 		t.Fatalf("with capability action = %q, want %q", got, decisionAccept)
 	}
 	if got, want := len(conn.elicitationRequests), 1; got != want {
 		t.Fatalf("elicitation requests = %d, want %d", got, want)
 	}
+	form := conn.elicitationRequests[0].Form
+	if form == nil || form.Session == nil || form.Session.SessionId != testThreadOne {
+		t.Fatalf("form elicitation = %#v, want session scope thr-1", form)
+	}
 }
 
 func TestForwardMCPElicitationForwardsURLAndCancelMetadata(t *testing.T) {
 	logger := zerolog.Nop()
-	conn := &fakeACPAppConnection{elicitationResponse: acp.UnstableCreateElicitationResponse{
-		Cancel: &acp.UnstableCreateElicitationCancel{Action: decisionCancel, Meta: map[string]any{"reason": "closed"}},
+	conn := &fakeACPAppConnection{elicitationResponse: acp.CreateElicitationResponse{
+		Cancel: &acp.CreateElicitationCancel{Action: decisionCancel, Meta: testACPMetadata(t, map[string]any{"reason": "closed"})},
 	}}
 	agent := newCodexACPProxyAgent(nil, "agent", codexAppConfig{}, &logger)
 	agent.setConnection(conn)
 	_, _ = agent.Initialize(context.Background(), acp.InitializeRequest{ClientCapabilities: acp.ClientCapabilities{Elicitation: &acp.ElicitationCapabilities{Url: &acp.ElicitationUrlCapabilities{}}}})
-	response := agent.forwardMCPElicitation(context.Background(), &appServerRequest{ID: json.RawMessage("17")}, map[string]any{"mode": "url", "message": "Log in", "url": "https://example.test/login"})
+	response := agent.forwardMCPElicitation(context.Background(), testThreadOne, &appServerRequest{ID: json.RawMessage("17")}, map[string]any{"mode": "url", "message": "Log in", "url": "https://example.test/login"})
 	if got := stringValue(response, "action"); got != decisionCancel {
 		t.Fatalf("response.action = %q, want %q", got, decisionCancel)
 	}
-	if got := stringValue(mapValue(response, "_meta"), "reason"); got != "closed" {
-		t.Fatalf("response._meta.reason = %q, want %q", got, "closed")
+	metadata, ok := response["_meta"].(acp.Meta)
+	if !ok {
+		t.Fatalf("response._meta = %#v, want ACP metadata", response["_meta"])
 	}
-	if got, want := conn.elicitationRequests[0].Url.ElicitationId, acp.UnstableElicitationId("17"); got != want {
+	var reason string
+	if err := metadata.Get("reason", &reason); err != nil || reason != "closed" {
+		t.Fatalf("response._meta.reason = %q, error = %v, want closed", reason, err)
+	}
+	url := conn.elicitationRequests[0].Url
+	if url == nil || url.Session == nil || url.Session.SessionId != testThreadOne {
+		t.Fatalf("URL elicitation = %#v, want session scope thr-1", url)
+	}
+	if got, want := url.ElicitationId, acp.ElicitationId("17"); got != want {
 		t.Fatalf("URL elicitation ID = %q, want %q", got, want)
 	}
 }
@@ -4741,9 +4744,9 @@ type fakeACPAppConnection struct {
 	permissionError     error
 	permissionRequests  []acp.RequestPermissionRequest
 	updates             []acp.SessionNotification
-	elicitationResponse acp.UnstableCreateElicitationResponse
+	elicitationResponse acp.CreateElicitationResponse
 	elicitationError    error
-	elicitationRequests []acp.UnstableCreateElicitationRequest
+	elicitationRequests []acp.CreateElicitationRequest
 }
 
 func (f *fakeACPAppConnection) SessionUpdate(_ context.Context, params acp.SessionNotification) error {
@@ -4771,12 +4774,12 @@ func (f *fakeACPAppConnection) RequestPermission(_ context.Context, params acp.R
 	return f.permissionResponse, nil
 }
 
-func (f *fakeACPAppConnection) UnstableCreateElicitation(_ context.Context, params acp.UnstableCreateElicitationRequest) (acp.UnstableCreateElicitationResponse, error) {
+func (f *fakeACPAppConnection) CreateElicitation(_ context.Context, params acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.elicitationRequests = append(f.elicitationRequests, params)
 	if f.elicitationError != nil {
-		return acp.UnstableCreateElicitationResponse{}, f.elicitationError
+		return acp.CreateElicitationResponse{}, f.elicitationError
 	}
 	return f.elicitationResponse, nil
 }
@@ -5159,30 +5162,23 @@ func chunkText(chunk *acp.SessionUpdateAgentMessageChunk) string {
 }
 
 func chunkMetaString(chunk *acp.SessionUpdateAgentMessageChunk, key string) string {
-	if chunk == nil || chunk.Meta == nil {
+	if chunk == nil {
 		return ""
 	}
-	v, ok := chunk.Meta[key]
-	if !ok || v == nil {
+	var value string
+	if err := chunk.Meta.Get(key, &value); err != nil {
 		return ""
 	}
-	s, ok := v.(string)
-	if !ok {
-		return ""
-	}
-	return s
+	return value
 }
 
 func chunkMetaBool(chunk *acp.SessionUpdateAgentMessageChunk, key string) (bool, bool) {
-	if chunk == nil || chunk.Meta == nil {
+	if chunk == nil {
 		return false, false
 	}
-	v, ok := chunk.Meta[key]
-	if !ok || v == nil {
-		return false, false
-	}
-	b, ok := v.(bool)
-	return b, ok
+	var value bool
+	err := chunk.Meta.Get(key, &value)
+	return value, err == nil
 }
 
 func thoughtChunks(updates []acp.SessionNotification) []*acp.SessionUpdateAgentThoughtChunk {
@@ -5206,54 +5202,38 @@ func thoughtChunkMessageID(chunk *acp.SessionUpdateAgentThoughtChunk) string {
 	if chunk == nil || chunk.MessageId == nil {
 		return ""
 	}
-	return *chunk.MessageId
+	return string(*chunk.MessageId)
 }
 
 func thoughtChunkMetaString(chunk *acp.SessionUpdateAgentThoughtChunk, key string) string {
-	if chunk == nil || chunk.Meta == nil {
+	if chunk == nil {
 		return ""
 	}
-	v, ok := chunk.Meta[key]
-	if !ok || v == nil {
+	var value string
+	if err := chunk.Meta.Get(key, &value); err != nil {
 		return ""
 	}
-	s, ok := v.(string)
-	if !ok {
-		return ""
-	}
-	return s
+	return value
 }
 
 func thoughtChunkMetaBool(chunk *acp.SessionUpdateAgentThoughtChunk, key string) (bool, bool) {
-	if chunk == nil || chunk.Meta == nil {
+	if chunk == nil {
 		return false, false
 	}
-	v, ok := chunk.Meta[key]
-	if !ok || v == nil {
-		return false, false
-	}
-	b, ok := v.(bool)
-	return b, ok
+	var value bool
+	err := chunk.Meta.Get(key, &value)
+	return value, err == nil
 }
 
 func thoughtChunkMetaInt64(chunk *acp.SessionUpdateAgentThoughtChunk, key string) int64 {
-	if chunk == nil || chunk.Meta == nil {
+	if chunk == nil {
 		return 0
 	}
-	v, ok := chunk.Meta[key]
-	if !ok || v == nil {
+	var value int64
+	if err := chunk.Meta.Get(key, &value); err != nil {
 		return 0
 	}
-	switch n := v.(type) {
-	case int:
-		return int64(n)
-	case int64:
-		return n
-	case float64:
-		return int64(n)
-	default:
-		return 0
-	}
+	return value
 }
 
 func isUUIDString(s string) bool {
@@ -5399,7 +5379,8 @@ func containsToolCallText(updates []acp.SessionNotification, text string) bool {
 		if callUpdate == nil {
 			continue
 		}
-		for _, content := range callUpdate.Content {
+		contents, _ := callUpdate.Content.Value()
+		for _, content := range contents {
 			if content.Content == nil || content.Content.Content.Text == nil {
 				continue
 			}

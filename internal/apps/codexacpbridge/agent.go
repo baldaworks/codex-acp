@@ -63,7 +63,7 @@ const (
 type codexACPConnection interface {
 	SessionUpdate(ctx context.Context, params acp.SessionNotification) error
 	RequestPermission(ctx context.Context, params acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error)
-	UnstableCreateElicitation(ctx context.Context, params acp.UnstableCreateElicitationRequest) (acp.UnstableCreateElicitationResponse, error)
+	CreateElicitation(ctx context.Context, params acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error)
 }
 
 type codexACPProxyAgent struct {
@@ -356,11 +356,15 @@ func (a *codexACPProxyAgent) CloseSession(
 	return acp.CloseSessionResponse{}, nil
 }
 
+func (a *codexACPProxyAgent) DeleteSession(_ context.Context, _ acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
+	return acp.DeleteSessionResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionDelete)
+}
+
 func (a *codexACPProxyAgent) NewSession(ctx context.Context, params acp.NewSessionRequest) (acp.NewSessionResponse, error) {
 	if err := a.rejectIfShuttingDown(); err != nil {
 		return acp.NewSessionResponse{}, err
 	}
-	sessionConfig, err := sessionConfigFromMeta("session/new", params.Meta, a.defaultConfig)
+	sessionConfig, err := sessionConfigFromACP("session/new", params.Meta, a.defaultConfig)
 	if err != nil {
 		return acp.NewSessionResponse{}, acp.NewInvalidParams(err.Error())
 	}
@@ -395,10 +399,8 @@ func (a *codexACPProxyAgent) NewSession(ctx context.Context, params acp.NewSessi
 	}
 	resp.Modes = sessionModeState(sessionState.mode)
 	if mcpMeta := a.sessionMCPMeta(sessionID, false); len(mcpMeta) > 0 {
-		resp.Meta = map[string]any{
-			"codex": map[string]any{
-				"mcp": mcpMeta,
-			},
+		if err := resp.Meta.Set("codex", map[string]any{"mcp": mcpMeta}); err != nil {
+			return acp.NewSessionResponse{}, err
 		}
 	}
 	return resp, nil
@@ -456,7 +458,7 @@ func (a *codexACPProxyAgent) restoreSession(
 	sessionID acp.SessionId,
 	cwd string,
 	requestedMCPServers []acp.McpServer,
-	meta map[string]any,
+	meta acp.Meta,
 	additionalDirectories []string,
 	method string,
 ) (sessionRestoreResponse, error) {
@@ -467,7 +469,7 @@ func (a *codexACPProxyAgent) restoreSession(
 		return sessionRestoreResponse{}, acp.NewInvalidParams("additionalDirectories is not supported")
 	}
 
-	sessionConfig, err := sessionConfigFromMeta(method, meta, a.defaultConfig)
+	sessionConfig, err := sessionConfigFromACP(method, meta, a.defaultConfig)
 	if err != nil {
 		return sessionRestoreResponse{}, acp.NewInvalidParams(err.Error())
 	}
@@ -524,10 +526,8 @@ func (a *codexACPProxyAgent) restoreSession(
 	}
 	resp.modes = sessionModeState(sessionState.mode)
 	if mcpMeta := a.sessionMCPMeta(sessionID, false); len(mcpMeta) > 0 {
-		resp.meta = map[string]any{
-			"codex": map[string]any{
-				"mcp": mcpMeta,
-			},
+		if err := resp.meta.Set("codex", map[string]any{"mcp": mcpMeta}); err != nil {
+			return sessionRestoreResponse{}, err
 		}
 	}
 	return resp, nil
@@ -536,13 +536,13 @@ func (a *codexACPProxyAgent) restoreSession(
 type sessionRestoreResponse struct {
 	configOptions []acp.SessionConfigOption
 	modes         *acp.SessionModeState
-	meta          map[string]any
+	meta          acp.Meta
 }
 
 func (r sessionRestoreResponse) ResumeResponse() acp.ResumeSessionResponse {
 	return acp.ResumeSessionResponse{
 		ConfigOptions: r.configOptions,
-		Meta:          cloneAnyMap(r.meta),
+		Meta:          r.meta,
 		Modes:         r.modes,
 	}
 }
@@ -798,8 +798,9 @@ func (a *codexACPProxyAgent) Prompt(ctx context.Context, params acp.PromptReques
 					"mcp": mcpMeta,
 				}
 			}
-			if len(meta) > 0 {
-				resp.Meta = meta
+			resp.Meta, err = acp.NewMeta(meta)
+			if err != nil {
+				return acp.PromptResponse{}, err
 			}
 			return resp, nil
 		}
@@ -2055,7 +2056,7 @@ func (a *codexACPProxyAgent) handleServerRequest(ctx context.Context, sessionID 
 		if isMCPToolApproval(params) {
 			return a.handleMCPToolApproval(ctx, sessionID, backend, req, params)
 		}
-		return backend.RespondRequest(ctx, req, a.forwardMCPElicitation(ctx, req, params))
+		return backend.RespondRequest(ctx, req, a.forwardMCPElicitation(ctx, sessionID, req, params))
 	case "applyPatchApproval":
 		params, _ := decodeJSONMap(req.Params)
 		decision, err := a.requestDecision(ctx, sessionID, "Patch approval", acp.ToolKindEdit, params, nil, []any{decisionAccept, decisionAcceptForSession, decisionDecline, decisionCancel})
@@ -2150,18 +2151,14 @@ func (a *codexACPProxyAgent) askMCPToolApproval(ctx context.Context, sessionID a
 		return mcpElicitationResponse(decisionCancel, "")
 	}
 
-	options := mcpApprovalOptions(mapValue(params, "_meta"))
+	toolCall, err := pendingPermissionToolCall(a.mcpApprovalToolCallID(sessionID, req, params), "MCP tool-call approval", acp.ToolKindOther, mcpApprovalContent(params), params)
+	if err != nil {
+		return mcpElicitationResponse(decisionCancel, "")
+	}
 	request := acp.RequestPermissionRequest{
 		SessionId: sessionID,
-		ToolCall: acp.ToolCallUpdate{
-			ToolCallId: a.mcpApprovalToolCallID(sessionID, req, params),
-			Title:      acp.Ptr("MCP tool-call approval"),
-			Kind:       acp.Ptr(acp.ToolKindOther),
-			Content:    mcpApprovalContent(params),
-			RawInput:   params,
-			Status:     acp.Ptr(acp.ToolCallStatusPending),
-		},
-		Options: options,
+		ToolCall:  toolCall,
+		Options:   mcpApprovalOptions(mapValue(params, "_meta")),
 	}
 	response, err := conn.RequestPermission(ctx, request)
 	if err != nil || response.Outcome.Selected == nil {
@@ -2255,7 +2252,7 @@ func (a *codexACPProxyAgent) logMCPApprovalDecision(policy MCPApprovalPolicy, de
 		Msg("mcp approval decision")
 }
 
-func (a *codexACPProxyAgent) forwardMCPElicitation(ctx context.Context, req *appServerRequest, params map[string]any) map[string]any {
+func (a *codexACPProxyAgent) forwardMCPElicitation(ctx context.Context, sessionID acp.SessionId, req *appServerRequest, params map[string]any) map[string]any {
 	mode := stringValue(params, "mode")
 	if !a.supportsMCPElicitation(mode) {
 		a.logger.Warn().Str("mode", mode).Str("server", stringValue(params, "serverName")).Msg("MCP elicitation is unsupported by ACP client")
@@ -2267,12 +2264,12 @@ func (a *codexACPProxyAgent) forwardMCPElicitation(ctx context.Context, req *app
 	if conn == nil {
 		return mcpElicitationResponse(decisionCancel, "")
 	}
-	request, ok := mcpElicitationRequest(req, params)
+	request, ok := mcpElicitationRequest(sessionID, req, params)
 	if !ok {
 		a.logger.Warn().Str("mode", mode).Str("server", stringValue(params, "serverName")).Msg("invalid MCP elicitation payload")
 		return mcpElicitationResponse(decisionCancel, "")
 	}
-	response, err := conn.UnstableCreateElicitation(ctx, request)
+	response, err := conn.CreateElicitation(ctx, request)
 	if err != nil {
 		return mcpElicitationResponse(decisionCancel, "")
 	}
@@ -2295,13 +2292,17 @@ func (a *codexACPProxyAgent) supportsMCPElicitation(mode string) bool {
 	}
 }
 
-func mcpElicitationRequest(req *appServerRequest, params map[string]any) (acp.UnstableCreateElicitationRequest, bool) {
+func mcpElicitationRequest(sessionID acp.SessionId, req *appServerRequest, params map[string]any) (acp.CreateElicitationRequest, bool) {
 	mode := stringValue(params, "mode")
 	message := stringValue(params, "message")
 	if message == "" {
-		return acp.UnstableCreateElicitationRequest{}, false
+		return acp.CreateElicitationRequest{}, false
 	}
-	meta := cloneAnyMap(mapValue(params, "_meta"))
+	meta, err := acp.NewMeta(mapValue(params, "_meta"))
+	if err != nil {
+		return acp.CreateElicitationRequest{}, false
+	}
+	scope := &acp.ElicitationSessionScope{SessionId: sessionID}
 	elicitationID := "mcp-elicitation"
 	if req != nil {
 		if requestID := canonicalRequestID(req.ID); requestID != "" {
@@ -2312,25 +2313,25 @@ func mcpElicitationRequest(req *appServerRequest, params map[string]any) (acp.Un
 	case mcpElicitationModeForm:
 		rawSchema, err := json.Marshal(params["requestedSchema"])
 		if err != nil {
-			return acp.UnstableCreateElicitationRequest{}, false
+			return acp.CreateElicitationRequest{}, false
 		}
-		var schema acp.UnstableElicitationSchema
+		var schema acp.ElicitationSchema
 		if err := json.Unmarshal(rawSchema, &schema); err != nil {
-			return acp.UnstableCreateElicitationRequest{}, false
+			return acp.CreateElicitationRequest{}, false
 		}
-		return acp.UnstableCreateElicitationRequest{Form: &acp.UnstableCreateElicitationForm{Meta: meta, Message: message, Mode: mode, RequestedSchema: schema}}, true
+		return acp.CreateElicitationRequest{Form: &acp.CreateElicitationForm{Meta: meta, Message: message, Mode: mode, RequestedSchema: schema, Session: scope}}, true
 	case "url":
 		url := stringValue(params, "url")
 		if url == "" {
-			return acp.UnstableCreateElicitationRequest{}, false
+			return acp.CreateElicitationRequest{}, false
 		}
-		return acp.UnstableCreateElicitationRequest{Url: &acp.UnstableCreateElicitationUrl{Meta: meta, ElicitationId: acp.UnstableElicitationId(elicitationID), Message: message, Mode: mode, Url: url}}, true
+		return acp.CreateElicitationRequest{Url: &acp.CreateElicitationUrl{Meta: meta, ElicitationId: acp.ElicitationId(elicitationID), Message: message, Mode: mode, Url: url, Session: scope}}, true
 	default:
-		return acp.UnstableCreateElicitationRequest{}, false
+		return acp.CreateElicitationRequest{}, false
 	}
 }
 
-func mcpElicitationResponseFromACP(response acp.UnstableCreateElicitationResponse) map[string]any {
+func mcpElicitationResponseFromACP(response acp.CreateElicitationResponse) map[string]any {
 	switch {
 	case response.Accept != nil:
 		return map[string]any{"action": decisionAccept, "content": response.Accept.Content, "_meta": response.Accept.Meta}
@@ -2362,6 +2363,26 @@ func (a *codexACPProxyAgent) respondWithFallback(ctx context.Context, backend ap
 	}
 }
 
+func pendingPermissionToolCall(id acp.ToolCallId, title string, kind acp.ToolKind, content []acp.ToolCallContent, input map[string]any) (acp.ToolCallUpdate, error) {
+	update := acp.ToolCallUpdate{
+		ToolCallId: id,
+		Title:      acp.PatchSet(title),
+		Kind:       acp.PatchSet(kind),
+		Status:     acp.PatchSet(acp.ToolCallStatusPending),
+	}
+	if content != nil {
+		update.Content = acp.PatchSet(content)
+	}
+	if input != nil {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return acp.ToolCallUpdate{}, fmt.Errorf("encode permission tool input: %w", err)
+		}
+		update.RawInput = acp.PatchSet(json.RawMessage(raw))
+	}
+	return update, nil
+}
+
 func (a *codexACPProxyAgent) requestDecision(
 	ctx context.Context,
 	sessionID acp.SessionId,
@@ -2387,17 +2408,14 @@ func (a *codexACPProxyAgent) requestDecision(
 		options, byOptionID = permissionOptions(defaultDecisions)
 	}
 
+	toolCall, err := pendingPermissionToolCall(permissionToolCallID(rawInput), title, toolKind, permissionRequestContent(toolKind, rawInput), rawInput)
+	if err != nil {
+		return decisionCancel, err
+	}
 	req := acp.RequestPermissionRequest{
 		SessionId: sessionID,
-		ToolCall: acp.ToolCallUpdate{
-			ToolCallId: permissionToolCallID(rawInput),
-			Title:      acp.Ptr(title),
-			Kind:       acp.Ptr(toolKind),
-			Content:    permissionRequestContent(toolKind, rawInput),
-			RawInput:   rawInput,
-			Status:     acp.Ptr(acp.ToolCallStatusPending),
-		},
-		Options: options,
+		ToolCall:  toolCall,
+		Options:   options,
 	}
 	resp, err := conn.RequestPermission(ctx, req)
 	if err != nil {
@@ -2850,8 +2868,8 @@ func sessionUsageUpdateFromTokenNotification(params map[string]any) *acp.Session
 	}
 	return &acp.SessionUsageUpdate{
 		SessionUpdate: "usage_update",
-		Size:          int(size),
-		Used:          int(used),
+		Size:          size,
+		Used:          used,
 	}
 }
 
@@ -2862,25 +2880,23 @@ func acpUsageFromMap(usage map[string]any) *acp.Usage {
 	out := &acp.Usage{}
 	found := false
 	if v, ok := int64Value(usage, "inputTokens"); ok {
-		out.InputTokens = int(v)
+		out.InputTokens = v
 		found = true
 	}
 	if v, ok := int64Value(usage, "outputTokens"); ok {
-		out.OutputTokens = int(v)
+		out.OutputTokens = v
 		found = true
 	}
 	if v, ok := int64Value(usage, "totalTokens"); ok {
-		out.TotalTokens = int(v)
+		out.TotalTokens = v
 		found = true
 	}
 	if v, ok := int64Value(usage, "cachedReadTokens"); ok {
-		cachedReadTokens := int(v)
-		out.CachedReadTokens = &cachedReadTokens
+		out.CachedReadTokens = &v
 		found = true
 	}
 	if v, ok := int64Value(usage, "thoughtTokens"); ok {
-		thoughtTokens := int(v)
-		out.ThoughtTokens = &thoughtTokens
+		out.ThoughtTokens = &v
 		found = true
 	}
 	if !found {
@@ -3300,7 +3316,7 @@ func (a *codexACPProxyAgent) completeReasoningState(sessionID acp.SessionId, ite
 	return itemState
 }
 
-func reasoningThoughtChunkMeta(itemID string, kind string, index int64, completed bool) map[string]any {
+func reasoningThoughtChunkMeta(itemID string, kind string, index int64, completed bool) acp.Meta {
 	meta := map[string]any{
 		metaCompletedKey: completed,
 	}
@@ -3315,11 +3331,12 @@ func reasoningThoughtChunkMeta(itemID string, kind string, index int64, complete
 		meta[metaReasoningKindKey] = reasoningKindContent
 		meta[metaContentIndexKey] = index
 	}
-	return meta
+	encoded, _ := acp.NewMeta(meta) // Only strings, integers, and booleans.
+	return encoded
 }
 
 func reasoningThoughtChunkUpdate(text string, itemID string, kind string, index int64, completed bool) acp.SessionUpdate {
-	messageID := reasoningThoughtMessageID(itemID, kind, index)
+	messageID := acp.MessageId(reasoningThoughtMessageID(itemID, kind, index))
 	return acp.SessionUpdate{
 		AgentThoughtChunk: &acp.SessionUpdateAgentThoughtChunk{
 			Meta:          reasoningThoughtChunkMeta(itemID, kind, index, completed),
@@ -3521,7 +3538,7 @@ func (a *codexACPProxyAgent) handleCompletedReasoning(ctx context.Context, sessi
 	return nil
 }
 
-func agentMessageChunkMeta(itemID string, completed bool, phase string, phaseKnown bool) map[string]any {
+func agentMessageChunkMeta(itemID string, completed bool, phase string, phaseKnown bool) acp.Meta {
 	meta := map[string]any{
 		metaCompletedKey: completed,
 	}
@@ -3531,7 +3548,8 @@ func agentMessageChunkMeta(itemID string, completed bool, phase string, phaseKno
 	if phaseKnown {
 		meta[metaPhaseKey] = phase
 	}
-	return meta
+	encoded, _ := acp.NewMeta(meta) // Only strings and booleans.
+	return encoded
 }
 
 func agentMessageChunkUpdate(text string, itemID string, completed bool, phase string, phaseKnown bool) acp.SessionUpdate {

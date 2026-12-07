@@ -111,10 +111,15 @@ func (c *integrationACPClient) NewSessionWithMeta(
 		mcpServers = []acp.McpServer{}
 	}
 
+	encodedMeta, err := acp.NewMeta(meta)
+	if err != nil {
+		return acp.NewSessionResponse{}, err
+	}
+
 	return c.conn.NewSession(ctx, acp.NewSessionRequest{
 		Cwd:        cwd,
 		McpServers: mcpServers,
-		Meta:       cloneAnyMap(meta),
+		Meta:       encodedMeta,
 	})
 }
 
@@ -223,6 +228,14 @@ func (c *integrationACPClient) WriteTextFile(_ context.Context, _ acp.WriteTextF
 
 func (c *integrationACPClient) RequestPermission(_ context.Context, _ acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeCancelled()}, nil
+}
+
+func (c *integrationACPClient) CompleteElicitation(_ context.Context, _ acp.CompleteElicitationNotification) error {
+	return acp.NewMethodNotFound(acp.ClientMethodElicitationComplete)
+}
+
+func (c *integrationACPClient) CreateElicitation(_ context.Context, _ acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
+	return acp.CreateElicitationResponse{}, acp.NewMethodNotFound(acp.ClientMethodElicitationCreate)
 }
 
 func (c *integrationACPClient) SessionUpdate(_ context.Context, params acp.SessionNotification) error {

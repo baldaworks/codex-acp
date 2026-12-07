@@ -22,6 +22,23 @@ var sessionCodexMetaKeys = map[string]struct{}{
 	"serviceTier":           {},
 }
 
+func sessionConfigFromACP(method string, meta acp.Meta, defaults codexAppConfig) (codexAppConfig, error) {
+	if _, exists := meta["sessionId"]; exists {
+		return codexAppConfig{}, fmt.Errorf("%s _meta.sessionId is not supported", method)
+	}
+
+	raw, exists := meta["codex"]
+	if !exists {
+		return defaults.clone(), nil
+	}
+
+	codex, err := decodeJSONMap(raw)
+	if err != nil {
+		return codexAppConfig{}, fmt.Errorf("%s _meta.codex must be an object", method)
+	}
+	return sessionConfigFromMeta(method, map[string]any{"codex": codex}, defaults)
+}
+
 func sessionConfigFromNewSessionMeta(meta any, defaults codexAppConfig) (acp.SessionId, codexAppConfig, error) {
 	cfg, err := sessionConfigFromMeta("session/new", meta, defaults)
 	if err != nil {

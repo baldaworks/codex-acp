@@ -24,6 +24,14 @@ type appServerSessionSpy struct {
 
 type bridgeTestClient struct{}
 
+func (bridgeTestClient) CompleteElicitation(context.Context, acp.CompleteElicitationNotification) error {
+	return acp.NewMethodNotFound(acp.ClientMethodElicitationComplete)
+}
+
+func (bridgeTestClient) CreateElicitation(context.Context, acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
+	return acp.CreateElicitationResponse{}, acp.NewMethodNotFound(acp.ClientMethodElicitationCreate)
+}
+
 func (bridgeTestClient) ReadTextFile(context.Context, acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
 	return acp.ReadTextFileResponse{}, errors.New("not implemented")
 }

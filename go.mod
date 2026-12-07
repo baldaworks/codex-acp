@@ -3,7 +3,7 @@ module github.com/baldaworks/codex-acp
 go 1.25.8
 
 require (
-	github.com/coder/acp-go-sdk v0.13.5
+	github.com/coder/acp-go-sdk v0.20.0
 	github.com/rs/zerolog v1.34.0
 	github.com/spf13/cobra v1.10.2
 )

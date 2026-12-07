@@ -18,10 +18,7 @@ func TestProviderRPCRequestErrorPreservesData(t *testing.T) {
 	if !errors.As(err, &reqErr) {
 		t.Fatalf("error type = %T, want *acp.RequestError", err)
 	}
-	data, ok := reqErr.Data.(map[string]any)
-	if !ok {
-		t.Fatalf("RequestError.Data type = %T, want map[string]any", reqErr.Data)
-	}
+	data := requireJSONMap(t, reqErr.Data)
 	providerError := mapValue(data, "provider_error")
 	if providerError["kind"] != providerErrorInvalidRequest || providerError["scope"] != "request" {
 		t.Errorf("provider_error = %#v, want invalid request", providerError)
@@ -52,7 +49,7 @@ func TestProviderRPCRequestErrorClassifiesCodeOnlyErrors(t *testing.T) {
 			if !errors.As(err, &reqErr) {
 				t.Fatalf("error type = %T, want *acp.RequestError", err)
 			}
-			data, _ := reqErr.Data.(map[string]any)
+			data := requireJSONMap(t, reqErr.Data)
 			providerError := mapValue(data, "provider_error")
 			if providerError["kind"] != test.wantKind || providerError["scope"] != test.wantScope {
 				t.Errorf("provider_error = %#v, want %s/%s", providerError, test.wantKind, test.wantScope)

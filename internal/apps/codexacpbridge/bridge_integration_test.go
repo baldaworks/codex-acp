@@ -69,7 +69,7 @@ func TestCodexACPIntegrationNewSessionExposesModels(t *testing.T) {
 	client, stderr := newCodexACPClient(t, workingDir, bin)
 	_ = mustInitialize(t, client, stderr)
 	sessionResp := mustNewSession(t, client, stderr, workingDir)
-	_ = requireSessionModels(t, sessionResp, stderr.String())
+	_ = requireCurrentModelConfigValue(t, sessionResp, stderr.String())
 }
 
 func TestCodexACPIntegrationNewSessionRejectsUnsupportedCodexMetaKey(t *testing.T) {
@@ -296,8 +296,11 @@ func requireCurrentModelConfigValue(t *testing.T, resp acp.NewSessionResponse, s
 		if current == "" {
 			failWithDetails(t, "session/new returned empty model config currentValue", nil, stderr)
 		}
+		if option.Select.Options.Ungrouped == nil {
+			failWithDetails(t, "session/new model config has no ungrouped options", nil, stderr)
+		}
 		foundCurrent := false
-		for i, model := range option.Select.Options {
+		for i, model := range *option.Select.Options.Ungrouped {
 			if strings.TrimSpace(string(model.Value)) == "" {
 				t.Fatalf("session/new model option[%d].value is empty", i)
 			}
