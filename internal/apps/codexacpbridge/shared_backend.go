@@ -3,6 +3,7 @@ package codexacp
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 )
 
@@ -203,15 +204,19 @@ func appServerEventIDs(event appServerEvent) (threadID string, turnID string, it
 	if threadID == "" {
 		threadID = stringValue(mapValue(params, "thread"), "id")
 	}
-	turnID = stringValue(params, "turnId")
-	if turnID == "" {
-		turnID = stringValue(mapValue(params, "turn"), "id")
-	}
+	turnID = appServerTurnID(params)
 	itemID = stringValue(params, "itemId")
 	if itemID == "" {
 		itemID = stringValue(mapValue(params, "item"), "id")
 	}
 	return threadID, turnID, itemID
+}
+
+func appServerTurnID(params map[string]any) string {
+	if id := strings.TrimSpace(stringValue(params, "turnId")); id != "" {
+		return id
+	}
+	return strings.TrimSpace(stringValue(mapValue(params, "turn"), "id"))
 }
 
 func (b *sharedAppServerBackend) onlyActiveViewLocked() *sharedAppServerSession {
@@ -351,6 +356,18 @@ func (s *sharedAppServerSession) Events() <-chan appServerEvent { return s.event
 
 func (s *sharedAppServerSession) ThreadList(ctx context.Context, params map[string]any) (appServerThreadListResponse, error) {
 	return s.backend.ThreadList(ctx, params)
+}
+
+func (s *sharedAppServerSession) ThreadTurns(ctx context.Context, threadID, cursor string) (appServerTurnsPage, error) {
+	return s.backend.ThreadTurns(ctx, threadID, cursor)
+}
+
+func (s *sharedAppServerSession) ThreadRead(ctx context.Context, threadID string) (appServerThread, error) {
+	return s.backend.ThreadRead(ctx, threadID)
+}
+
+func (s *sharedAppServerSession) ThreadDelete(ctx context.Context, threadID string) error {
+	return s.backend.ThreadDelete(ctx, threadID)
 }
 
 func (s *sharedAppServerSession) ThreadUnsubscribe(ctx context.Context, threadID string) (appServerThreadUnsubscribeResponse, error) {

@@ -58,7 +58,55 @@ The adapter should project Codex backend events into ACP session semantics as fo
 ### Initialize negotiation
 
 The bridge always sets `initialize.capabilities.experimentalApi=true`.
-The bridge advertises ACP `sessionCapabilities.list={}`, `sessionCapabilities.close={}`, and `sessionCapabilities.resume={}`.
+The bridge advertises ACP `sessionCapabilities.list={}`, `sessionCapabilities.close={}`,
+and `sessionCapabilities.resume={}`. A compatible App Server adds `loadSession`,
+`sessionCapabilities.delete`, `sessionCapabilities.systemPrompt`, and
+`sessionCapabilities.additionalDirectories`.
+
+The bridge derives backend compatibility from the App Server's own initialized
+user agent, independent of the ACP agent name and version. Stable Codex
+0.173.0 or newer is the baseline for extended session capabilities. Older,
+unversioned and prerelease backends retain the existing capability set.
+With `--defer-backend`, extended features are not negotiated because ACP
+initialization runs before App Server discovery.
+
+| ACP area | Bridge coverage |
+| --- | --- |
+| Session lifecycle | List, resume without history replay, close, and ephemeral creation via Codex metadata. Persisted deletion is negotiated on supported backends. Load replays paginated history before responding on supported backends. |
+| Session configuration | Model, reasoning effort and mode. Native text system prompts support append mode on new, load and resume. Additional directories map to verified App Server runtime workspace roots. |
+| Prompt content | Text, images and resource links. Embedded resources retain their URI, media type and content. Audio blocks are unsupported. |
+| MCP | stdio and HTTP. SSE and draft MCP-over-ACP are unsupported. |
+| Authentication | Native terminal login. Logout and provider management are not advertised. |
+| Client-negotiated updates | Elicitation and existing streamed session updates. Notices and compaction events are opt-in. |
+
+ACP `systemPrompt` in `append` mode adds text to the Codex developer
+instruction layer. On a resumed thread, Codex may retain its cached developer
+context until it rebuilds the prompt, such as after compaction. The bridge does
+not advertise `override`.
+
+`session/delete` permanently removes a saved thread through App Server, which
+also deletes provider-owned descendants. It rejects a conflicting live prompt.
+An ephemeral root has no persisted rollout; the bridge releases its live
+subscription. `session/close` keeps saved history available for later resume.
+
+History replay uses `thread/turns/list` in ascending order with full items.
+The bridge replays user text, agent messages, recorded plans, tool calls,
+configured reasoning lanes, and client-negotiated compaction. Local
+attachment paths are represented as resource links. Redacted provider
+artifacts are omitted and the bridge never reads attachments during replay.
+
+Embedded resources are delivered as user context. Text and generic binary
+resources preserve the supplied text or base64 bytes in a labeled JSON
+input. Supported image blobs also get a native Codex image input. The
+bridge does not open the supplied URI or grant file permissions.
+
+On compatible App Servers, use `additionalDirectories` with absolute
+paths in `session/new`, `session/load`, or `session/resume`. The bridge
+retains the native sandbox and checks the backend's applied root list. The
+client supplies the entire additional-root list again on load or resume.
+Omitting it sends an empty list. If an already loaded thread retains a
+different root list, the bridge rejects the restore. The App Server's
+`thread/list` omits runtime roots, so ACP listings omit that optional field.
 
 Notification opt-outs depend on bridge flags:
 - `--message-streaming=false` -> opt out `item/agentMessage/delta`

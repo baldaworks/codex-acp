@@ -90,6 +90,8 @@ func RunProxy(ctx context.Context, workingDir string, opts Options, stdin io.Rea
 	proxy := newCodexACPProxyAgent(sessionFactory, agentName, opts.appConfig(), logger)
 	proxy.setBridgeOptions(opts)
 	proxy.setAgentVersion(agentVersion)
+	proxy.extendedACP = identity.supportsExtendedACP()
+	logger.Debug().Bool("extended_acp_backend", proxy.extendedACP).Msg("resolved ACP backend compatibility")
 	connectionReady := make(chan struct{})
 	conn := acp.NewAgentSideConnection(proxy, stdout, connectionInput{
 		ready:  connectionReady,

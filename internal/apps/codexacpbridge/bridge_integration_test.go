@@ -33,8 +33,8 @@ func TestCodexACPIntegrationInitializeCapabilities(t *testing.T) {
 	}
 
 	caps := initResp.AgentCapabilities
-	if caps.LoadSession {
-		t.Fatalf("initialize loadSession = %t, want false", caps.LoadSession)
+	if caps.LoadSession != (caps.SessionCapabilities.Delete != nil) {
+		t.Fatal("initialize advertised inconsistent extended session capabilities")
 	}
 	if !caps.McpCapabilities.Http {
 		t.Fatal("initialize mcpCapabilities.http = false, want true")
@@ -48,8 +48,8 @@ func TestCodexACPIntegrationInitializeCapabilities(t *testing.T) {
 	if caps.PromptCapabilities.Audio {
 		t.Fatal("initialize promptCapabilities.audio = true, want false")
 	}
-	if caps.PromptCapabilities.EmbeddedContext {
-		t.Fatal("initialize promptCapabilities.embeddedContext = true, want false")
+	if !caps.PromptCapabilities.EmbeddedContext {
+		t.Fatal("initialize did not advertise embedded context")
 	}
 	if caps.SessionCapabilities.Resume == nil {
 		t.Fatal("initialize sessionCapabilities.resume = nil, want non-nil")

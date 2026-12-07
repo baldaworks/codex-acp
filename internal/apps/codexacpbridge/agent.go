@@ -60,6 +60,11 @@ const (
 	errSessionBackendUnavailable = "session backend unavailable"
 )
 
+const (
+	itemTypeAgentMessage = "agentMessage"
+	itemTypeReasoning    = "reasoning"
+)
+
 type codexACPConnection interface {
 	SessionUpdate(ctx context.Context, params acp.SessionNotification) error
 	RequestPermission(ctx context.Context, params acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error)
@@ -69,6 +74,7 @@ type codexACPConnection interface {
 type codexACPProxyAgent struct {
 	agentName    string
 	agentVersion string
+	extendedACP  bool
 
 	defaultConfig      codexAppConfig
 	sessionFactory     appServerBackendFactory
@@ -83,9 +89,10 @@ type codexACPProxyAgent struct {
 	conn               codexACPConnection
 	clientCapabilities acp.ClientCapabilities
 
-	mu           sync.Mutex
-	sessions     map[acp.SessionId]*codexProxySessionState
-	shuttingDown bool
+	mu                sync.Mutex
+	sessions          map[acp.SessionId]*codexProxySessionState
+	sessionOperations map[acp.SessionId]struct{}
+	shuttingDown      bool
 }
 
 type promptCompletion struct {
@@ -122,6 +129,7 @@ type codexProxySessionState struct {
 	cwd              string
 	config           codexAppConfig
 	threadID         string
+	ephemeral        bool
 	turnID           string
 	model            string
 	mode             string
@@ -145,6 +153,9 @@ type codexProxySessionState struct {
 	latestRateLimits     map[string]any
 	latestUsage          map[string]any
 	pendingTerminalError any
+	lastNotices          map[string][32]byte
+	activeCompaction     codexCompaction
+	lastCompactionID     string
 }
 
 type pendingMCPToolCall struct {
@@ -179,6 +190,7 @@ func newCodexACPProxyAgent(
 		reasoningSummary:   defaultReasoningSummary,
 		mcpApprovalPolicy:  defaultMCPApprovalPolicy,
 		sessions:           make(map[acp.SessionId]*codexProxySessionState),
+		sessionOperations:  make(map[acp.SessionId]struct{}),
 	}
 }
 
@@ -228,7 +240,16 @@ func (a *codexACPProxyAgent) Initialize(_ context.Context, params acp.Initialize
 	a.mu.Lock()
 	a.clientCapabilities = params.ClientCapabilities
 	a.mu.Unlock()
+
 	authDescription := "Authenticate with the native Codex login flow"
+	var deleteCapability *acp.SessionDeleteCapabilities
+	var systemPromptCapability *acp.SessionSystemPromptCapabilities
+	var additionalDirectoriesCapability *acp.SessionAdditionalDirectoriesCapabilities
+	if a.extendedACP {
+		deleteCapability = &acp.SessionDeleteCapabilities{}
+		systemPromptCapability = &acp.SessionSystemPromptCapabilities{}
+		additionalDirectoriesCapability = &acp.SessionAdditionalDirectoriesCapabilities{}
+	}
 	return acp.InitializeResponse{
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		AgentInfo: &acp.Implementation{
@@ -236,6 +257,7 @@ func (a *codexACPProxyAgent) Initialize(_ context.Context, params acp.Initialize
 			Version: a.agentVersion,
 		},
 		AgentCapabilities: acp.AgentCapabilities{
+			LoadSession: a.extendedACP,
 			McpCapabilities: acp.McpCapabilities{
 				Http: true,
 				Sse:  false,
@@ -243,12 +265,15 @@ func (a *codexACPProxyAgent) Initialize(_ context.Context, params acp.Initialize
 			PromptCapabilities: acp.PromptCapabilities{
 				Audio:           false,
 				Image:           true,
-				EmbeddedContext: false,
+				EmbeddedContext: true,
 			},
 			SessionCapabilities: acp.SessionCapabilities{
-				Close:  &acp.SessionCloseCapabilities{},
-				List:   &acp.SessionListCapabilities{},
-				Resume: &acp.SessionResumeCapabilities{},
+				Close:                 &acp.SessionCloseCapabilities{},
+				Delete:                deleteCapability,
+				List:                  &acp.SessionListCapabilities{},
+				Resume:                &acp.SessionResumeCapabilities{},
+				SystemPrompt:          systemPromptCapability,
+				AdditionalDirectories: additionalDirectoriesCapability,
 			},
 		},
 		AuthMethods: []acp.AuthMethod{
@@ -329,6 +354,12 @@ func (a *codexACPProxyAgent) CloseSession(
 		return acp.CloseSessionResponse{}, acp.NewInvalidParams("session not found")
 	}
 
+	release, err := a.reserveSessionOperation(sessionID)
+	if err != nil {
+		return acp.CloseSessionResponse{}, err
+	}
+	defer release()
+
 	a.mu.Lock()
 	state, ok := a.sessions[sessionID]
 	if ok {
@@ -356,17 +387,18 @@ func (a *codexACPProxyAgent) CloseSession(
 	return acp.CloseSessionResponse{}, nil
 }
 
-func (a *codexACPProxyAgent) DeleteSession(_ context.Context, _ acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
-	return acp.DeleteSessionResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionDelete)
-}
-
 func (a *codexACPProxyAgent) NewSession(ctx context.Context, params acp.NewSessionRequest) (acp.NewSessionResponse, error) {
 	if err := a.rejectIfShuttingDown(); err != nil {
 		return acp.NewSessionResponse{}, err
 	}
-	sessionConfig, err := sessionConfigFromACP("session/new", params.Meta, a.defaultConfig)
+	sessionConfig, err := a.sessionConfigWithSystemPrompt("session/new", params.Meta, params.SystemPrompt)
 	if err != nil {
-		return acp.NewSessionResponse{}, acp.NewInvalidParams(err.Error())
+		return acp.NewSessionResponse{}, err
+	}
+	cwd := strings.TrimSpace(params.Cwd)
+	sessionConfig.WorkspaceRoots, err = a.requestedWorkspaceRoots(cwd, params.AdditionalDirectories)
+	if err != nil {
+		return acp.NewSessionResponse{}, err
 	}
 	var mcpServers map[string]acp.McpServer
 	if len(params.McpServers) > 0 {
@@ -376,7 +408,7 @@ func (a *codexACPProxyAgent) NewSession(ctx context.Context, params acp.NewSessi
 		}
 	}
 
-	sessionState, err := a.startNewSession(ctx, strings.TrimSpace(params.Cwd), sessionConfig, mcpServers)
+	sessionState, err := a.startNewSession(ctx, cwd, sessionConfig, mcpServers)
 	if err != nil {
 		return acp.NewSessionResponse{}, err
 	}
@@ -406,13 +438,6 @@ func (a *codexACPProxyAgent) NewSession(ctx context.Context, params acp.NewSessi
 	return resp, nil
 }
 
-func (a *codexACPProxyAgent) LoadSession(
-	_ context.Context,
-	_ acp.LoadSessionRequest,
-) (acp.LoadSessionResponse, error) {
-	return acp.LoadSessionResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionLoad)
-}
-
 func (a *codexACPProxyAgent) ResumeSession(
 	ctx context.Context,
 	params acp.ResumeSessionRequest,
@@ -424,6 +449,7 @@ func (a *codexACPProxyAgent) ResumeSession(
 		params.McpServers,
 		params.Meta,
 		params.AdditionalDirectories,
+		params.SystemPrompt,
 		"session/resume",
 	)
 	if err != nil {
@@ -443,12 +469,25 @@ func (a *codexACPProxyAgent) startNewSession(
 		return nil, err
 	}
 
+	installed := false
+	defer func() {
+		if !installed {
+			_ = backend.Close()
+			_ = backend.Wait()
+		}
+	}()
+	if err := validateWorkspaceBackend(backend, sessionConfig.WorkspaceRoots); err != nil {
+		return nil, err
+	}
 	startResp, err := backend.ThreadStart(ctx, buildThreadStartParams(cwd, sessionConfig, sessionConfig.Model, mcpServers))
 	if err != nil {
-		_ = backend.Close()
-		_ = backend.Wait()
 		return nil, fmt.Errorf("thread/start: %w", err)
 	}
+	if err := verifyWorkspaceRoots(sessionConfig.WorkspaceRoots, startResp.WorkspaceRoots); err != nil {
+		unsubscribeRestoredThread(ctx, backend, startResp.Thread.ID)
+		return nil, err
+	}
+	installed = true
 
 	return newSessionStateFromThreadStart(cwd, sessionConfig, mcpServers, backend, startResp), nil
 }
@@ -460,20 +499,22 @@ func (a *codexACPProxyAgent) restoreSession(
 	requestedMCPServers []acp.McpServer,
 	meta acp.Meta,
 	additionalDirectories []string,
+	prompt *acp.SystemPrompt,
 	method string,
 ) (sessionRestoreResponse, error) {
 	if err := a.rejectIfShuttingDown(); err != nil {
 		return sessionRestoreResponse{}, err
 	}
-	if len(additionalDirectories) > 0 {
-		return sessionRestoreResponse{}, acp.NewInvalidParams("additionalDirectories is not supported")
-	}
 
-	sessionConfig, err := sessionConfigFromACP(method, meta, a.defaultConfig)
+	sessionConfig, err := a.sessionConfigWithSystemPrompt(method, meta, prompt)
 	if err != nil {
-		return sessionRestoreResponse{}, acp.NewInvalidParams(err.Error())
+		return sessionRestoreResponse{}, err
 	}
 
+	sessionConfig.WorkspaceRoots, err = a.requestedWorkspaceRoots(cwd, additionalDirectories)
+	if err != nil {
+		return sessionRestoreResponse{}, err
+	}
 	var mcpServers map[string]acp.McpServer
 	if len(requestedMCPServers) > 0 {
 		mcpServers, err = validateMCPServers(requestedMCPServers)
@@ -481,6 +522,12 @@ func (a *codexACPProxyAgent) restoreSession(
 			return sessionRestoreResponse{}, acp.NewInvalidParams(err.Error())
 		}
 	}
+
+	release, err := a.reserveSessionOperation(sessionID)
+	if err != nil {
+		return sessionRestoreResponse{}, err
+	}
+	defer release()
 
 	a.mu.Lock()
 	if a.shuttingDown {
@@ -498,20 +545,52 @@ func (a *codexACPProxyAgent) restoreSession(
 		return sessionRestoreResponse{}, err
 	}
 
+	installed := false
+	defer func() {
+		if !installed {
+			_ = backend.Close()
+			_ = backend.Wait()
+		}
+	}()
+	if err := validateWorkspaceBackend(backend, sessionConfig.WorkspaceRoots); err != nil {
+		return sessionRestoreResponse{}, err
+	}
+	if len(sessionConfig.WorkspaceRoots) > 0 {
+		if err := validateRestoreWorkspaceCWD(ctx, backend, sessionID, cwd); err != nil {
+			return sessionRestoreResponse{}, err
+		}
+	}
+	replay := method == acp.AgentMethodSessionLoad
+	if replay && !parseAppServerIdentity(backend.InitializeResponse().UserAgent).supportsExtendedACP() {
+		return sessionRestoreResponse{}, acp.NewMethodNotFound(method)
+	}
 	resumeResp, err := backend.ThreadResume(ctx, buildThreadResumeParams(string(sessionID), cwd, sessionConfig, sessionConfig.Model, mcpServers))
 	if err != nil {
-		_ = backend.Close()
-		_ = backend.Wait()
+		if replay && isMissingCodexRollout(err, string(sessionID)) {
+			return sessionRestoreResponse{}, acp.NewRequestError(-32002, "Session not found", map[string]any{"sessionId": sessionID})
+		}
 		return sessionRestoreResponse{}, fmt.Errorf("thread/resume: %w", err)
+	}
+
+	if err := verifyWorkspaceRoots(sessionConfig.WorkspaceRoots, resumeResp.WorkspaceRoots); err != nil {
+		unsubscribeRestoredThread(ctx, backend, resumeResp.Thread.ID)
+		return sessionRestoreResponse{}, err
+	}
+	if replay {
+		if err := a.replaySessionHistory(ctx, backend, sessionID, resumeResp.Thread); err != nil {
+			unsubscribeRestoredThread(ctx, backend, resumeResp.Thread.ID)
+			return sessionRestoreResponse{}, err
+		}
 	}
 
 	sessionState := newSessionStateFromThreadResume(cwd, sessionConfig, mcpServers, backend, resumeResp)
 	sessionState.reasoningSummary = a.reasoningSummary
 	if err := a.registerSessionState(sessionID, sessionState); err != nil {
-		a.closeSessionState(sessionState)
+		unsubscribeRestoredThread(ctx, backend, resumeResp.Thread.ID)
 		return sessionRestoreResponse{}, err
 	}
 
+	installed = true
 	configOptions, err := a.buildSessionModelConfigState(ctx, sessionID)
 	if err != nil {
 		a.logger.Warn().
@@ -658,6 +737,7 @@ func newSessionState(
 		cwd:                 strings.TrimSpace(cwd),
 		config:              sessionConfig,
 		threadID:            strings.TrimSpace(thread.ID),
+		ephemeral:           thread.Ephemeral,
 		model:               sessionConfig.Model,
 		mcpServers:          mcpServers,
 		backend:             backend,
@@ -691,6 +771,11 @@ func (a *codexACPProxyAgent) Prompt(ctx context.Context, params acp.PromptReques
 	if err := a.rejectIfShuttingDown(); err != nil {
 		return acp.PromptResponse{}, err
 	}
+	release, err := a.reserveSessionOperation(params.SessionId)
+	if err != nil {
+		return acp.PromptResponse{}, err
+	}
+	defer release()
 	if err := a.ensureSessionBackend(ctx, params.SessionId); err != nil {
 		return acp.PromptResponse{}, err
 	}
@@ -731,6 +816,7 @@ func (a *codexACPProxyAgent) Prompt(ctx context.Context, params acp.PromptReques
 	}
 	doneCh := state.done
 	a.mu.Unlock()
+	release()
 
 	defer func() {
 		cancel()
@@ -827,6 +913,12 @@ func (a *codexACPProxyAgent) SetSessionConfigOption(
 		return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(sessionConfigOptionValueUnsupported)
 	}
 
+	release, err := a.reserveSessionOperation(req.SessionId)
+	if err != nil {
+		return acp.SetSessionConfigOptionResponse{}, err
+	}
+	defer release()
+
 	switch strings.TrimSpace(string(req.ConfigId)) {
 	case sessionConfigIDModel:
 		nextModel := strings.TrimSpace(string(req.Value))
@@ -860,6 +952,9 @@ func (a *codexACPProxyAgent) SetSessionMode(_ context.Context, params acp.SetSes
 	defer a.mu.Unlock()
 	if a.shuttingDown {
 		return acp.SetSessionModeResponse{}, errors.New(errBridgeShuttingDown)
+	}
+	if _, busy := a.sessionOperations[params.SessionId]; busy {
+		return acp.SetSessionModeResponse{}, acp.NewInvalidRequest("session operation already active")
 	}
 	state, ok := a.sessions[params.SessionId]
 	if !ok {
@@ -953,9 +1048,17 @@ func (a *codexACPProxyAgent) ensureSessionThread(ctx context.Context, sessionID 
 	mcpServers := state.mcpServers
 	a.mu.Unlock()
 
+	if err := validateWorkspaceBackend(backend, sessionConfig.WorkspaceRoots); err != nil {
+		return err
+	}
 	startResp, err := backend.ThreadStart(ctx, buildThreadStartParams(cwd, sessionConfig, model, mcpServers))
 	if err != nil {
 		return fmt.Errorf("thread/start: %w", err)
+	}
+
+	if err := verifyWorkspaceRoots(sessionConfig.WorkspaceRoots, startResp.WorkspaceRoots); err != nil {
+		unsubscribeRestoredThread(ctx, backend, startResp.Thread.ID)
+		return err
 	}
 
 	a.mu.Lock()
@@ -965,6 +1068,7 @@ func (a *codexACPProxyAgent) ensureSessionThread(ctx context.Context, sessionID 
 		return acp.NewInvalidParams("session not found")
 	}
 	state.threadID = strings.TrimSpace(startResp.Thread.ID)
+	state.ephemeral = startResp.Thread.Ephemeral
 	if strings.TrimSpace(state.model) == "" {
 		state.model = strings.TrimSpace(startResp.Model)
 	}
@@ -1531,13 +1635,26 @@ func (a *codexACPProxyAgent) handleNotification(
 	if !matchesThreadID(params, threadID) {
 		return false, "", nil, nil, nil
 	}
+	if note.Method == methodItemStarted || note.Method == methodItemCompleted {
+		item := mapValue(params, "item")
+		if stringValue(item, "type") == itemTypeContextCompaction {
+			err := a.handleCompactionItem(ctx, sessionID, stringValue(params, "turnId"), stringValue(item, "id"), note.Method == methodItemCompleted)
+			return false, "", nil, nil, err
+		}
+	}
+	if note.Method == methodTurnCompleted {
+		turn := mapValue(params, "turn")
+		if err := a.finishInterruptedCompaction(ctx, sessionID, turn); err != nil {
+			return false, "", nil, nil, err
+		}
+	}
 	if requiresActiveTurn(note.Method) {
 		if !hasActivePrompt {
 			return false, "", nil, nil, nil
 		}
 		if note.Method != methodTurnStarted {
 			if strings.TrimSpace(turnID) == "" {
-				if nextTurnID := strings.TrimSpace(stringValue(params, "turnId")); nextTurnID != "" {
+				if nextTurnID := appServerTurnID(params); nextTurnID != "" {
 					a.syncTurnID(sessionID, nextTurnID)
 					turnID = nextTurnID
 				}
@@ -1628,11 +1745,11 @@ func (a *codexACPProxyAgent) handleNotification(
 		if itemType == "" || itemID == "" {
 			return false, "", nil, nil, nil
 		}
-		if itemType == "agentMessage" {
+		if itemType == itemTypeAgentMessage {
 			a.noteAgentMessageStarted(sessionID, item)
 			return false, "", nil, nil, nil
 		}
-		if itemType == "reasoning" {
+		if itemType == itemTypeReasoning {
 			a.noteReasoningStarted(sessionID, item)
 			return false, "", nil, nil, nil
 		}
@@ -1659,13 +1776,13 @@ func (a *codexACPProxyAgent) handleNotification(
 			return false, "", nil, nil, nil
 		}
 		itemType := stringValue(item, "type")
-		if itemType == "agentMessage" {
+		if itemType == itemTypeAgentMessage {
 			if err := a.handleCompletedAgentMessage(ctx, sessionID, item); err != nil {
 				return false, "", nil, nil, err
 			}
 			return false, "", nil, nil, nil
 		}
-		if itemType == "reasoning" {
+		if itemType == itemTypeReasoning {
 			if err := a.handleCompletedReasoning(ctx, sessionID, item); err != nil {
 				return false, "", nil, nil, err
 			}
@@ -1854,24 +1971,23 @@ func (a *codexACPProxyAgent) handleNotification(
 		status := stringValue(params, "status")
 		errText := stringValue(params, "error")
 		a.setSessionMCPStartupStatus(sessionID, name, status, errText)
+	case "warning", "configWarning", "deprecationNotice", "guardianWarning", "windows/worldWritableWarning":
+		if err := a.sendCodexNotice(ctx, sessionID, note.Method, params); err != nil {
+			return false, "", nil, nil, err
+		}
 	case "mcpServer/oauthLogin/completed":
 	case "model/rerouted":
 	case "model/verification":
-	case "configWarning":
-	case "deprecationNotice":
 	case "account/login/completed":
 	case "account/updated":
 	case "app/list/updated":
 	case "skills/changed":
 	case "externalAgentConfig/import/completed":
-	case "guardianWarning":
-	case "warning":
 	case "thread/compacted":
 	case "thread/archived":
 	case "thread/unarchived":
 	case "thread/closed":
 	case "thread/name/updated":
-	case "windows/worldWritableWarning":
 	case "windowsSandbox/setupCompleted":
 	case "thread/realtime/started":
 	case "thread/realtime/itemAdded":
@@ -2715,7 +2831,7 @@ func matchesTurnID(params map[string]any, turnID string) bool {
 	if strings.TrimSpace(turnID) == "" {
 		return true
 	}
-	if got := stringValue(params, "turnId"); got != "" && got != strings.TrimSpace(turnID) {
+	if got := appServerTurnID(params); got != "" && got != strings.TrimSpace(turnID) {
 		return false
 	}
 	return true

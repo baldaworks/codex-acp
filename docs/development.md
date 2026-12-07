@@ -26,10 +26,17 @@ a pinned canonical release. See [migration](migration.md) for compatibility.
 ```bash
 go test -race ./...
 go test -race -tags integration ./internal/apps/codexacpbridge
+go test -race -tags 'integration codex' \
+  -run '^TestCodexACPIntegrationExtendedSessionLifecycle$' ./internal/apps/codexacpbridge
 go tool golangci-lint run
 go mod verify
 go tool govulncheck ./...
 ```
+
+The extended session smoke test uses a local Codex 0.173.0 or later on
+`PATH`, a temporary Codex home, and a loopback Responses fixture. It
+covers replay past a page boundary, embedded resources, continuation, and
+persisted deletion across App Server restarts.
 
 The security workflow runs on pushes, pull requests and weekly, using the pinned
 Go tool from `go.mod`. It fails when the scanner reports reachable vulnerabilities.

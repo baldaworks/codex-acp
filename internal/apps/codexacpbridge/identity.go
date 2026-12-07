@@ -1,6 +1,12 @@
 package codexacp
 
-import "strings"
+import (
+	"strings"
+
+	"golang.org/x/mod/semver"
+)
+
+const minimumExtendedACPAppServer = "v0.173.0"
 
 type appServerIdentity struct {
 	userAgent string
@@ -8,6 +14,18 @@ type appServerIdentity struct {
 
 func parseAppServerIdentity(userAgent string) appServerIdentity {
 	return appServerIdentity{userAgent: strings.TrimSpace(userAgent)}
+}
+
+// supportsExtendedACP uses the version reported by the initialized App Server.
+func (identity appServerIdentity) supportsExtendedACP() bool {
+	tokens := strings.Fields(identity.userAgent)
+	if len(tokens) == 0 {
+		return false
+	}
+	_, value, found := strings.Cut(tokens[0], "/")
+	version := "v" + value
+	return found && semver.IsValid(version) && semver.Prerelease(version) == "" &&
+		semver.Compare(version, minimumExtendedACPAppServer) >= 0
 }
 
 func resolveAgentIdentity(requestedName string, identity appServerIdentity) (name string, version string) {

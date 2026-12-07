@@ -58,7 +58,7 @@ func TestBuildTurnInputItemsRejectsUnsupportedTypes(t *testing.T) {
 		{
 			name:    "resource",
 			block:   acp.ContentBlock{Resource: &acp.ContentBlockResource{}},
-			wantErr: "unsupported prompt content block type: resource",
+			wantErr: "embedded resource must contain text or a blob",
 		},
 		{
 			name:    "unknown",

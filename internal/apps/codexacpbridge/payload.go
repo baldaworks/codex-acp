@@ -123,6 +123,9 @@ func buildThreadSessionParamsBase(
 	if serviceTier := strings.TrimSpace(effectiveCfg.ServiceTier); serviceTier != "" {
 		params["serviceTier"] = serviceTier
 	}
+	if effectiveCfg.WorkspaceRoots != nil {
+		params["runtimeWorkspaceRoots"] = effectiveCfg.WorkspaceRoots
+	}
 	if effectiveCfg.Ephemeral != nil {
 		params["ephemeral"] = *effectiveCfg.Ephemeral
 	}
@@ -212,7 +215,11 @@ func buildTurnInputItems(prompt []acp.ContentBlock) ([]any, error) {
 			}
 			items = append(items, textInputItem(text))
 		case block.Resource != nil:
-			return nil, fmt.Errorf("unsupported prompt content block type: resource")
+			resourceItems, err := embeddedResourceInput(block.Resource.Resource)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, resourceItems...)
 		default:
 			return nil, fmt.Errorf("unsupported prompt content block type: unknown")
 		}
