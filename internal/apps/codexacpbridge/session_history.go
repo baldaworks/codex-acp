@@ -143,7 +143,7 @@ func (a *codexACPProxyAgent) historyItemUpdates(turnID string, item map[string]a
 			}
 		}
 		return updates
-	case "contextCompaction":
+	case itemTypeContextCompaction:
 		if !a.clientAcceptsCompaction() {
 			return nil
 		}
@@ -185,17 +185,4 @@ func historyUserContent(item map[string]any) (acp.ContentBlock, bool) {
 		// access external resources or synthesize content during replay.
 		return acp.ContentBlock{}, false
 	}
-}
-
-func (a *codexACPProxyAgent) clientAcceptsCompaction() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	caps := a.clientCapabilities.Session
-	return caps != nil && caps.Compaction != nil
-}
-
-func compactionUpdate(itemID string, status acp.CompactionStatus) acp.SessionUpdate {
-	return acp.SessionUpdate{CompactionUpdate: &acp.SessionCompactionUpdate{
-		CompactionId: acp.CompactionId(itemID), Status: status,
-	}}
 }

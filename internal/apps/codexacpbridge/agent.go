@@ -154,6 +154,8 @@ type codexProxySessionState struct {
 	latestUsage          map[string]any
 	pendingTerminalError any
 	lastNotices          map[string][32]byte
+	activeCompaction     codexCompaction
+	lastCompactionID     string
 }
 
 type pendingMCPToolCall struct {
@@ -1582,13 +1584,26 @@ func (a *codexACPProxyAgent) handleNotification(
 	if !matchesThreadID(params, threadID) {
 		return false, "", nil, nil, nil
 	}
+	if note.Method == methodItemStarted || note.Method == methodItemCompleted {
+		item := mapValue(params, "item")
+		if stringValue(item, "type") == itemTypeContextCompaction {
+			err := a.handleCompactionItem(ctx, sessionID, stringValue(params, "turnId"), stringValue(item, "id"), note.Method == methodItemCompleted)
+			return false, "", nil, nil, err
+		}
+	}
+	if note.Method == methodTurnCompleted {
+		turn := mapValue(params, "turn")
+		if err := a.finishInterruptedCompaction(ctx, sessionID, turn); err != nil {
+			return false, "", nil, nil, err
+		}
+	}
 	if requiresActiveTurn(note.Method) {
 		if !hasActivePrompt {
 			return false, "", nil, nil, nil
 		}
 		if note.Method != methodTurnStarted {
 			if strings.TrimSpace(turnID) == "" {
-				if nextTurnID := strings.TrimSpace(stringValue(params, "turnId")); nextTurnID != "" {
+				if nextTurnID := appServerTurnID(params); nextTurnID != "" {
 					a.syncTurnID(sessionID, nextTurnID)
 					turnID = nextTurnID
 				}
@@ -2765,7 +2780,7 @@ func matchesTurnID(params map[string]any, turnID string) bool {
 	if strings.TrimSpace(turnID) == "" {
 		return true
 	}
-	if got := stringValue(params, "turnId"); got != "" && got != strings.TrimSpace(turnID) {
+	if got := appServerTurnID(params); got != "" && got != strings.TrimSpace(turnID) {
 		return false
 	}
 	return true

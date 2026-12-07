@@ -74,7 +74,7 @@ initialization runs before App Server discovery.
 | Prompt content | Text, images and resource links. Embedded resources and audio are unsupported. |
 | MCP | stdio and HTTP. SSE and draft MCP-over-ACP are unsupported. |
 | Authentication | Native terminal login. Logout and provider management are not advertised. |
-| Client-negotiated updates | Elicitation and existing streamed session updates. Notices are opt-in. Native live compaction events are unsupported. |
+| Client-negotiated updates | Elicitation and existing streamed session updates. Notices and compaction events are opt-in. |
 
 ACP `systemPrompt` in `append` mode adds text to the Codex developer
 instruction layer. On a resumed thread, Codex may retain its cached developer
